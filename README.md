@@ -69,7 +69,7 @@ dsh plugin --profile desktop add dsh-pack-and-go
 1. 安装 dsh-market 插件：`dsh plugin --profile web add dshmarket`，重启 DSH；
 2. 打开「插件 → 插件市场」，搜索 **Pack and Go** / **对话与工作区迁移**，点「安装」。
 
-> 市场收录审核通过后可见；也可以在 DSH「发现」的索引源里添加 dsh-market 目录。
+> 市场已收录（2026-11-14 合入 awesome-dsh-plugin）；也可以在 DSH「发现」的索引源里添加 dsh-market 目录。
 
 **本地开发 / 内测**
 
@@ -215,7 +215,7 @@ node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"
 
 ## 🗺️ 状态与限制
 
-- 版本 `0.2.1`（SPEC v1.5）；发布渠道：npm（`0.2.1` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（收录审核中）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
+- 版本 `0.2.1`（SPEC v1.5）；发布渠道：npm（`0.2.1` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
 - 取消功能与精确进度按用户决定不做（沿用转圈 + 阶段文案）；
 - macOS 平台专项已完成（2026-11-12，220 项全通过）；Linux 已完成符号链接/权限位/大小写/权限保真验证；
 - 已打开会话的回滚/迁移位置显示需要重启 DSH（DSH 未提供会话 reload API）。

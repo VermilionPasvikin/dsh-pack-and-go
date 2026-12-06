@@ -27,7 +27,7 @@
 
 - Node.js ≥ 22.15；DSH `>=0.2.0 <0.3.0`（当前验证：DSH 0.2.2-rc.5；检出报告 `docs/compat/reports/detect-0.2.2-rc.5.md`，基线 `docs/compat/baseline/0.2.2-rc.5.json`）
 - npm 已登录且能发布 `dsh-pack-and-go`（当前未占用）：`npm whoami`
-- GitHub 已登录（提 dsh-market 收录 PR 用）：`gh auth status`
+- GitHub 已登录（后续更新 dsh-market 条目用）：`gh auth status`
 - 版本号在 `package.json`：`0.3.2`；`engines.dsh` 已声明
 
 ## 1. 本地校验
@@ -82,7 +82,11 @@ git push origin main
 git push origin v0.3.2
 ```
 
-## 5. 提交 dsh-market 收录
+## 5. dsh-market 收录（已完成 2026-11-14）
+
+> 状态：已合入 awesome-dsh-plugin（PR #14727，commit `4afb06f5`，2026-11-14）；条目文件
+> `data/plugins/VermilionPasvikin__dsh-pack-and-go.yml` 已在对方主分支，dsh-market 目录
+> （`dsh-plugin-catalog`）已包含 `dsh-pack-and-go`。以下流程保留，供后续更新条目内容时参考。
 
 dsh-market 的目录数据来自 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)：
 在对方的 fork 里新增 **一个文件**，然后提 PR。本仓库已备好内容：
@@ -109,7 +113,7 @@ gh pr create --title "Add dsh-pack-and-go" --body-file pr-body.md
 - [x] icon 为 GitHub 托管的位图：`docs/icon-180.png`
 - [x] `screenshots.json` + `docs/screenshots/*.png`（1–8 张，详情页展示）
 
-合并后目录会随 awesome-dsh-plugin 重建并进入 dsh-market；npm 下载量按 `repository` 自动关联。审核期间用户可以先用 GitHub 渠道安装。
+目录会随 awesome-dsh-plugin 重建并进入 dsh-market；npm 下载量按 `repository` 自动关联。用户也可以先用 GitHub 渠道安装。
 
 ## 6. 发布后验收
 

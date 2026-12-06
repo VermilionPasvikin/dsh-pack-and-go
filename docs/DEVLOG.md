@@ -1571,3 +1571,20 @@ e2e 16 项 / 15 通过 / 0 失败 / 1 跳过（合计 281 / 272 / 0 / 9），与
 推测与发布后即时安装验证、镜像/自动化抓取相关；平日稳定在 ~30–70/天。
 
 **状态**：M14 收尾（T14.3 ✅）；后续若要提升分发，可考虑 dsh-market 收录 PR（docs/market/awesome-dsh-plugin.yml，见 RELEASE.md §5）。
+
+## 171 · 2026-12-06 · 补齐 dsh-market 已收录状态
+
+**核实**：dsh-market 实际已收录——awesome-dsh-plugin 主分支已有 `data/plugins/VermilionPasvikin__dsh-pack-and-go.yml`（PR #14727，commit `4afb06f5`，2026-11-14）；目录源 `dsh-plugin-catalog` 的 `index.json` 已含 `dsh-pack-and-go`。
+
+**文档修正（仅文档，未改代码）**
+- `README.md:72`：安装说明改为「市场已收录（2026-11-14 合入 awesome-dsh-plugin）」。
+- `README.md:218`：发布渠道改为 `dsh-market（已收录）`。
+- `docs/INDEX.md:10`：未决项删除「dsh-market 收录 PR 待提交」。
+- `docs/RELEASE.md:30`：前置条件改注为「后续更新 dsh-market 条目用」；§5 标题与状态改为「已完成 2026-11-14」并记录 PR/commit；§5 末尾删去「审核期间」表述。
+
+**未改动（超出本次范围）**：`README.md:62` 与 `:218` 的版本号仍为 0.2.1（SPEC v1.5）、`docs/INDEX.md:9` 仍写 0.3.2 待发布 / 下一步 T13.6。
+
+**验证**：`git diff --stat` → README.md +2/-2、docs/INDEX.md +1/-1、docs/RELEASE.md +7/-3；全库 grep「收录审核|待提交|审核中|收录 PR 待」无残留。
+
+**状态**：文档修正完成，本次提交并推送；未改代码。
+
