@@ -3,7 +3,7 @@
 > **打包就走。** 把 DSH 的「对话 + 工作区」装进一个 `.dshpack` 文件，换台电脑（或换个平台）继续用。
 
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./package.json)
-[![tests](https://img.shields.io/badge/tests-272%20passing-brightgreen.svg)](./tests)
+[![tests](https://img.shields.io/badge/tests-276%20cases-brightgreen.svg)](./tests)
 [![spec](https://img.shields.io/badge/spec-v1.9-informational.svg)](./docs/SPEC.md)
 
 ---
@@ -36,9 +36,9 @@
 
 | 平台 | 状态 |
 |---|---|
-| Windows 10/11 | ✅ 已完成全链路验证（导入/导出/CDP UI） |
-| macOS | ✅ 2026-11-12 全量 220 项通过（P-04b/P-05a/P-05c/P-05d/P-06b/P-09） |
-| Linux（含服务器） | ✅ 2026-11-12 全量 203 项通过（Ubuntu 24.04 / Node 24） |
+| Windows 10/11 | ✅ 全链路验证 + CI 267 通过（9 项 POSIX 权限用例预期跳过） |
+| macOS | ✅ CI 全量 276 通过 + 真实 CDP UI 专项通过 |
+| Linux（含服务器） | ✅ CI 全量 276 通过 + 真实 DSH 0.2.2-rc.5 宿主 boot 通过 |
 | WSL / Termux | 🧪 按 Node 运行环境支持（未单独验证） |
 
 要求：**Node.js ≥ 22.15**、装有 DSH 的任意 profile。
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add github:VermilionPasvikin/dsh-pack-and-go
 
 重启 DSH 后，侧边栏出现「**迁移对话或工作区**」入口。
 
-**npm（已发布 0.2.1）**
+**npm（已发布 0.3.2）**
 
 ```bash
 dsh plugin --profile desktop add dsh-pack-and-go
@@ -75,7 +75,7 @@ dsh plugin --profile desktop add dsh-pack-and-go
 
 ```bash
 dsh plugin --profile <profile> add /path/to/dsh-pack-and-go
-dsh plugin --profile <profile> add ./dsh-pack-and-go-0.2.1.tgz
+dsh plugin --profile <profile> add ./dsh-pack-and-go-0.3.2.tgz
 ```
 
 也可以在 DSH 插件管理页添加本地路径，或直接输入 npm / GitHub 坐标。安装后侧边栏出现「**迁移对话或工作区**」入口。
@@ -95,8 +95,8 @@ dsh plugin --profile <profile> add ./dsh-pack-and-go-0.2.1.tgz
 ### 使用（CLI，无 GUI 环境）
 
 ```bash
-# 导出对话（含工作区文件）
-dsh-pack-and-go export --home /path/to/.dsh --out /tmp/pack.dshpack --files
+# 导出对话（默认不含工作区文件；可选 --sessions id1,id2、--no-machine-name）
+dsh-pack-and-go export --home /path/to/.dsh --out /tmp/pack.dshpack
 
 # 仅导出工作区（可多次 --workspace）
 dsh-pack-and-go export --home /path/to/.dsh --out /tmp/ws.dshpack \
@@ -109,6 +109,9 @@ dsh-pack-and-go export --home /path/to/.dsh --out /tmp/ws.dshpack \
 # 导入（--target 必填；--overwrite 覆盖已存在对话）
 dsh-pack-and-go import --home /path/to/.dsh --pack /tmp/pack.dshpack \
   --target /path/to/import-dir [--overwrite]
+
+# 修复已导入会话中失效的绝对路径与权限预设（可选 --session <id>、--dry-run）
+dsh-pack-and-go repair --home /path/to/.dsh [--session <id>] [--dry-run]
 ```
 
 > 命令入口在聊天框也可用：`/mover export ...`、`/mover import ...`（命令名保留 `mover`）。
@@ -133,7 +136,7 @@ flowchart LR
 
 几个关键设计：
 
-- 会话日志是 **zstd 多帧**（header 帧 + 事件帧）。跨平台迁移只改写 header 的 `cwd`，历史消息里的路径文本不动；
+- 会话日志是 **zstd 多帧**（header 帧 + 事件帧）。导入时按需改写 header 的 `cwd`、`working-directory/change` 状态事件、`deliverables/presented` 文件引用与 `tool.meta.cwd`，并归一化源机器的 `auto` 权限预设；历史消息正文里的路径文本不动；
 - 附件按 **sha256 内容寻址**存储，打包/恢复都按引用去重；
 - 导入后通过 DSH 服务登记工作区并 attach 会话；启动时自动修复「迁移后未归组/双记账」的会话；
 - DSH 已打开的会话缓存在内存里，**覆盖回滚/迁移后的新位置需要重启 DSH** 才能显示——结果文本会明确提示。
@@ -164,7 +167,7 @@ flowchart LR
 |---|---|---|
 | `schemaVersion` | number | 当前 `2`；过新/过旧会明确拒绝 |
 | `createdAt` | string | 导出时间（ISO） |
-| `source` | object | `{ platform, dshVersion, sessionFormat }` |
+| `source` | object | `{ platform, dshVersion, sessionFormat, dshHome?, machineName? }` |
 | `mode` | string | `sessions` / `workspaces` / `sessions+workspaces` |
 | `sessions[]` | object[] | `{ id, title?, cwd, messageCount, sizeBytes, path, parentSessionId?, workspaceKey? }` |
 | `workspaces[]` | object[] | `{ key, title, sourcePath, sourcePlatform, fileCount, sizeBytes, root }` |
@@ -172,7 +175,7 @@ flowchart LR
 
 ### 导入端语义
 
-1. **路径映射**：每个工作区落到 `<目标目录>/<工作区标题>`；同名目录存在时按「已登记/空目录/非空未登记」分别复用、复用、加序号；
+1. **路径映射**：每个工作区落到 `<目标目录>/<工作区标题>`；同名目录按 ADR-0019 四步判据决定（已登记→复用、本次已分配→`标题 (n)`、存在+空+未登记→复用、存在+非空未登记→`标题 (n)`）；
 2. **会话写入**：改写 header `cwd` 到目标位置；同 id 冲突按「跳过 / 覆盖」处理；覆盖且目标不同 → **迁移覆盖**（备份并移除旧目录，结果提示原/新工作区与会话名）；
 3. **空工作区**：包内无会话的工作区也登记并还原文件；
 4. **附件**：只恢复实际写入会话引用的附件；
@@ -193,10 +196,10 @@ flowchart LR
 
 | 文档 | 内容 |
 |---|---|
-| [docs/SPEC.md](docs/SPEC.md) | 需求规格 v1.5 |
+| [docs/SPEC.md](docs/SPEC.md) | 需求规格 v1.9 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 技术设计（含导入/导出行为决策树） |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | ADR 决策记录 |
-| [docs/TEST-CASES.md](docs/TEST-CASES.md) | 黑盒用例 + 决策树覆盖矩阵 |
+| [docs/TEST-CASES.md](docs/TEST-CASES.md) | 黑盒用例 v1.9 + 决策树覆盖矩阵 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 开发日志 |
 | [docs/INDEX.md](docs/INDEX.md) | 当前状态与文档地图 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 发布流程（npm / dsh-market） |
@@ -209,15 +212,15 @@ flowchart LR
 node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"
 ```
 
-当前 **220 项测试**：macOS 2026-11-12 全量 220 通过；Windows 199 通过 + 9 个 POSIX 权限用例预期跳过；Linux 203 为 B1 时点，B2 新增 5 项待 Linux 复跑。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
+当前 **276 项测试**：Linux / macOS CI 276 项全部通过（含 Ubuntu 真实 DSH 0.2.2-rc.5 宿主 boot 探针）；Windows 267 通过 + 9 个 POSIX 权限用例预期跳过。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
 
 ---
 
 ## 🗺️ 状态与限制
 
-- 版本 `0.2.1`（SPEC v1.5）；发布渠道：npm（`0.2.1` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
-- 取消功能与精确进度按用户决定不做（沿用转圈 + 阶段文案）；
-- macOS 平台专项已完成（2026-11-12，220 项全通过）；Linux 已完成符号链接/权限位/大小写/权限保真验证；
+- 版本 `0.3.2`（SPEC v1.9）；发布渠道：npm（`0.3.2` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
+- Web UI 长任务支持阶段进度条与尽力而为的取消（任务注册表 + 500 ms 轮询，ADR-0021）；CLI 维持同步执行；
+- 三平台自动化 CI（Windows / macOS / Linux + Ubuntu 真实宿主 boot）已作为发布闸门就绪；
 - 已打开会话的回滚/迁移位置显示需要重启 DSH（DSH 未提供会话 reload API）。
 
 ---

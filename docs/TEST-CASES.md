@@ -1,4 +1,4 @@
-# 黑盒验收用例（v1.7，2026-11-18）
+# 黑盒验收用例（v1.9，2026-12-14）
 
 > 目的：按 **导入/导出行为决策树**（`DESIGN.md` §3.1/§3.2、`IMPORT-BEHAVIOR-TREE.md`）逐路径覆盖，供任意平台复用。
 > 执行方式定义：**单测** = `node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"`；**CDP** = `tests/e2e/cdp/` 脚本（无头 Chrome）；**集成** = 一次性 `DSH_HOME` 真实导入/导出；**用户人工确认** = 仅纯视觉判断（主题/语言观感）。
@@ -23,6 +23,10 @@
 | E-13 | Windows 非法名 | 预检含 `?*:` 文件名 | 预检列出风险（导入时重命名） | 单测 | Windows | ✅ `preflight`/cross-platform 测试 |
 | E-14 | 失败清理 | 连续导出两次 / 中断 | 无 `write after end`、无半截包 | E2E | 全平台 | ✅ `export-pack` sink 修复（DEVLOG 049） |
 | E-15 | 结果文本 | 任意导出 | 含路径、字节、文件数、预检、解引用统计 | CDP | 全平台 | ✅ CDP 截图 |
+| E-16 | 导出扫描失败可见（v1.8） | 工作区不可读（默认 / `--strict`） | 默认跳过并记入 `skippedWorkspaces` 显式列出；`--strict` 中止导出 | 单测 + CLI | 全平台 | ✅ `commands` 测试 + CLI 手测（DEVLOG 157） |
+| E-17 | 符号链接越界跳过（v1.8） | 工作区含指向工作区外的符号链接 | 不打包越界目标，记 `symlink-outside` 并报告 | 单测 | 条件（Windows 需链接权限） | ✅ `scan` 测试（DEVLOG 158） |
+| E-18 | 来源机器名（v1.9，ADR-0022） | 默认导出 / 传 `--no-machine-name` | 默认写入 `manifest.source.machineName`；关闭时省略，旧包预览显示「未知」 | 单测 + CLI | 全平台 | ✅ `commands` 测试（DEVLOG 163） |
+| E-19 | 导出进度与取消（v1.9，ADR-0021） | 通过 `task.start` 发起导出并 `task.poll` / `task.cancel` | 按阶段递进返回进度帧；取消抛 `E_TASK_CANCELLED` 且清理暂存，可直接重试 | 单测 | 全平台 | ✅ `task-registry`/`exec-route`/`commands` 测试（DEVLOG 161） |
 
 ## 2. 导入用例（决策树 §3.1）
 
@@ -55,6 +59,12 @@
 | I-25 | 权限预设状态 | 跨平台导入含 `permission/preset=auto` 的会话 | auto → workspace-write、danger-full-access → workspace-write、never → ask；目标 profile 可恢复会话 | 单测 + 集成 | 全平台 | ✅ 单测/导入集成（DEVLOG 146） |
 | R-01 | repair 已导入会话 | 对含失效绝对路径的会话执行 `repair` | 按最长后缀恢复相对路径、meta.cwd 置为会话 cwd，写前备份 | 单测 + CLI | 全平台 | ✅ 单测 + zmediakit-repair（DEVLOG 145） |
 | R-02 | repair 权限预设 | 对含 `auto` 预设的会话执行 `repair` | auto/danger-full-access 归一化为 workspace-write；会话可恢复 | 单测 + CLI | 全平台 | ✅ CLI repair + debug 重启验证（DEVLOG 146） |
+| I-26 | 只读中央目录与 4 GiB 上限（v1.8） | 预览大包 / 解压总量超 4 GiB 的包 | `listZip` 不触发 deflate 解压且返回真实压缩/解压大小；超限报 `E_PACK_TOO_LARGE` | 单测 | 全平台 | ✅ `zip-reader` 测试（DEVLOG 153） |
+| I-27 | 四步判据与同包同名顺延（v1.8，ADR-0019） | 包内含两个同名工作区，或目标已有已登记/空/非空目录 | 按已登记复用、本次已分配 ` (n)`、空目录复用、非空 ` (n)` 落点，不静默合并 | 单测 | 全平台 | ✅ `plan-import` 测试（DEVLOG 154） |
+| I-28 | 路径逐段净化、大小写冲突与长路径（v1.8，ADR-0020） | 包内含非法目录段、`CON`、同目录 `A/a` 或 Windows >240 字符路径 | 逐段净化、大小写冲突追加 ` (n)`、超长路径跳过并记 `path-too-long`，全部写入 `conversions` | 单测 | 全平台 | ✅ `workspaces` 测试（DEVLOG 155） |
+| I-29 | 原子提交与覆盖备份（v1.8，ADR-0019） | 正常导入 / 覆盖已有文件 / 模拟中途失败 | 先写暂存目录再 rename 提交；覆盖前备份工作区文件；中途失败清理暂存并回滚，无半成品；Host/CLI 共用 `applyImport` | 单测 + CLI | 全平台 | ✅ `apply-import`/`import-pack` 测试 + CLI 手测（DEVLOG 156） |
+| I-30 | 预览同源、附件冲突与覆盖确认（v1.9，ADR-0022） | 预览含冲突与已有附件对象的包 | 预览目标路径与真实导入一致（同源 `planImportTargets`）、列出附件冲突数、客户端覆盖前二次确认 | 单测 | 全平台 | ✅ `commands` 测试（DEVLOG 163） |
+| I-31 | 导入进度与取消（v1.9，ADR-0021） | 通过 `task.start` 发起导入并 `task.poll` / `task.cancel` | 按 `IMPORT_STAGES` 发进度帧；取消抛 `E_TASK_CANCELLED`，已提交单元保留且可重试 | 单测 | 全平台 | ✅ `task-registry`/`exec-route`/`commands` 测试（DEVLOG 161） |
 
 ## 3. 跨平台专项与平台分化
 
@@ -115,13 +125,15 @@ DSH_PACK_AND_GO_SELFTEST=1 timeout 90 dsh ci-web --no-open --port 0
 | 导出：会话集合/fork | E-07 |
 | 导出：排除/预检/附件/符号链接/压缩 | E-08、E-09、E-10、E-11、E-12 |
 | 导出：结果与平台差异 | E-13、E-15、P-01、P-02 |
-| 导入：输入/包格式 | I-01、I-02、I-20、I-21 |
+| 导出：扫描失败/越界链接/机器名/进度取消（v1.8–v1.9） | E-16、E-17、E-18、E-19 |
+| 导入：输入/包格式/中央目录与上限 | I-01、I-02、I-20、I-21、I-26 |
 | 导入：目标目录 | I-03、I-04 |
-| 导入：工作区落点（新建/复用/序号/空目录/空工作区/文件） | I-05、I-06、I-07、I-08、I-09 |
+| 导入：工作区落点与四步判据（新建/复用/序号/空目录/空工作区/文件） | I-05、I-06、I-07、I-08、I-09、I-27 |
+| 导入：路径净化/大小写/长路径/原子提交（v1.8） | I-28、I-29 |
 | 导入：会话冲突（跳过/覆盖/迁移/未知 cwd/纯对话/父子） | I-10、I-11、I-12、I-13、I-14 |
-| 导入：附件 | I-15、I-16 |
+| 导入：附件与附件冲突 | I-15、I-16、I-30 |
 | 导入：登记/归组/激活/双记账 | I-17、I-18、I-22 |
-| 导入：结果提示/预览 | I-19、I-23 |
+| 导入：结果提示/预览同源/进度取消 | I-19、I-23、I-30、I-31 |
 | 导入：文件引用路径/repair | I-24、R-01 |
 | 导入：权限预设/repair | I-25、R-02 |
 | 跨平台与平台分化 | P-01、P-02、P-03、P-04a/b、P-05a/b、P-06a/b/c、P-07、P-08、P-09 |
@@ -140,6 +152,7 @@ DSH_PACK_AND_GO_SELFTEST=1 timeout 90 dsh ci-web --no-open --port 0
 > 2026-11-12 Linux 专项明细见 DEVLOG 134/136（一次性 `DSH_HOME`）；macOS 全量执行明细与证据见 §6（DEVLOG 140）。
 
 ## 6. 执行记录
+- 2026-12-14（Windows，devlog 172）：移除零引用 `backup.js` 与 `backup.test.mjs`（5 项）并补全 `npm run check` 后，全量 `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"` → **276 项 / 267 通过 / 0 失败 / 9 跳过**；`npm run check` 通过。
 - 2026-11-27（GitHub Actions 首轮，run 45991534361，commit 5338b2e）：`cross-platform` 全绿——`test (ubuntu-latest)`、`test (macos-latest)`、`test (windows-latest)`、`host-boot (ubuntu)` 均 success；三平台 `npm run check` + unit + e2e 0 失败，ubuntu 上 `@deepseek-ai/dsh@0.2.2-rc.5` 真实宿主 boot 探针（`command registered: mover`、`exec route registered: /api/mover/exec`、`DSH-PACK-AND-GO-SELFTEST`）通过且无 pending。证据：Actions run 页面 + `host-boot-logs` 工件。
 
 - 每轮执行：日期、平台、执行方式、结果（通过/失败+证据）；失败汇总后修复。

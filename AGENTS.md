@@ -18,7 +18,7 @@
 
 - 名称：dsh-pack-and-go（暂名）；形态：DSH Cordis 插件（Host + Client），跨平台。
 - 目标：任意平台 DSH 之间打包/导入「对话 + 工作区」。
-- 规格：v1.0 已冻结（`docs/SPEC.md`）。
+- 规格：当前规格见 `docs/SPEC.md`（冻结后经 ADR 升版）。
 
 ## 2. 文档导航
 

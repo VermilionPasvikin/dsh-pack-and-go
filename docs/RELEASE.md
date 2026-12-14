@@ -9,7 +9,7 @@
   `--no-machine-name` 关闭）、附件对象冲突检测、覆盖二次确认；会话标题只读文件头部帧（不再整文件
   解压）；尺寸估算增加「正在估算」状态与依赖补全；诊断输出与 `mover-debug.log` 由
   `DSH_PACK_AND_GO_DEBUG=1` 门控、启动修复轮询降频；删除零引用实现并统一 Host/CLI 标题规则。
-- 兼容性不变：DSH `>=0.2.0 <0.3.0`，包格式仍 v1（`manifest.source.machineName` 为可选字段，
+- 兼容性不变：DSH `>=0.2.0 <0.3.0`，包格式仍为 v2（`schemaVersion: 2`，`manifest.source.machineName` 为可选字段，
   旧包与新包互通）。
 
 - 主题：长任务真实进度与取消（0.3.1 / ADR-0021 / P2-6）：`task.start` → `task.poll` 500 ms 轮询 →
@@ -19,14 +19,14 @@
   导入先规划再写盘（暂存 + 目录级 rename + 覆盖备份）；目录段路径净化与大小写冲突改名；
   导出扫描失败可见；`listZip` 只读中央目录、4 GiB 总量上限；导出预检默认执行；
   符号链接越界跳过；exec 请求体 32 MiB 上限。
-- 兼容性不变：DSH `>=0.2.0 <0.3.0`，包格式仍 v1（`manifest.json` 未变），0.2.x 导出的包可直接导入。
+- 兼容性不变：DSH `>=0.2.0 <0.3.0`，包格式仍为 v2（`schemaVersion: 2`，`manifest.json` 兼容），0.2.x 导出的包可直接导入。
 - 差异清单：`docs/DEVLOG.md` 163–167（0.3.2：预览、标题性能、界面清理）；0.3.1 见 160–162；
   验收：全量测试 281 项 / 272 通过 / 0 失败 / 9 跳过。
 
 ## 0. 前置条件
 
 - Node.js ≥ 22.15；DSH `>=0.2.0 <0.3.0`（当前验证：DSH 0.2.2-rc.5；检出报告 `docs/compat/reports/detect-0.2.2-rc.5.md`，基线 `docs/compat/baseline/0.2.2-rc.5.json`）
-- npm 已登录且能发布 `dsh-pack-and-go`（当前未占用）：`npm whoami`
+- npm 已登录且能发布 `dsh-pack-and-go`：`npm whoami`
 - GitHub 已登录（后续更新 dsh-market 条目用）：`gh auth status`
 - 版本号在 `package.json`：`0.3.2`；`engines.dsh` 已声明
 

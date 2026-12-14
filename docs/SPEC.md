@@ -1,6 +1,6 @@
 # DSH 跨平台迁移助手（暂名 dsh-pack-and-go）· 需求规格 v1.9
 
-> 状态：**已冻结 v1.5**（2026-11-12）。v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013 / ADR-0014 / ADR-0015 驱动；v1.3 由 ADR-0016（B1，文件权限保真）驱动；v1.4 由 ADR-0016 B2（目录权限保真）驱动；v1.5 由 ADR-0017（跨平台改写 working-directory/change 状态事件 cwd）驱动；v1.6 由 ADR-0017 补充（重定位导入改写 deliverables/presented 文件引用路径 + repair）驱动；v1.7 由 ADR-0017 补充二（权限预设状态归一化）驱动；v1.8 由 ADR-0019（导入规划先行与原子提交）与 ADR-0020（导入路径安全与跨平台转换闭环）驱动；v1.9 由 ADR-0021（长任务异步化、真实进度与取消）与 ADR-0022（预览真实性：机器名、真实落点与附件冲突）驱动。
+> 状态：**已冻结 v1.9**（2026-11-27）。v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013 / ADR-0014 / ADR-0015 驱动；v1.3 由 ADR-0016（B1，文件权限保真）驱动；v1.4 由 ADR-0016 B2（目录权限保真）驱动；v1.5 由 ADR-0017（跨平台改写 working-directory/change 状态事件 cwd）驱动；v1.6 由 ADR-0017 补充（重定位导入改写 deliverables/presented 文件引用路径 + repair）驱动；v1.7 由 ADR-0017 补充二（权限预设状态归一化）驱动；v1.8 由 ADR-0019（导入规划先行与原子提交）与 ADR-0020（导入路径安全与跨平台转换闭环）驱动；v1.9 由 ADR-0021（长任务异步化、真实进度与取消）与 ADR-0022（预览真实性：机器名、真实落点与附件冲突）驱动。
 
 ## v1.9 变更摘要（相对 v1.8，2026-11-27）
 
@@ -215,7 +215,7 @@ DSH 没有“会话/工作区导入导出”的官方能力（只有单会话日
 
 ### FR-1 入口与页面
 
-- DSH Web UI 侧边栏常驻图标 → 打开「对话与工作区迁移」页面（`main` 面板）。
+- DSH Web UI 侧边栏底部入口（`sidebar.footer.action`）→ 打开「对话与工作区迁移」可拖动浮层（`shell.overlay`）。
 - 设置 → 插件 下提供备用入口。
 - 页面顶部始终标注：**当前平台**、`DSH_HOME` 路径、DSH 版本。
 - 自适应明暗主题、字号、中英文案。
@@ -294,7 +294,7 @@ DSH 没有“会话/工作区导入导出”的官方能力（只有单会话日
 - 总进度条 + 当前阶段 + 已写入/总量 + 已用时间 + 取消。
 - ≤300ms 出现进度；≤500ms 刷新（任务注册表轮询；见 NFR-3）。
 - 取消：尽力而为，已原子提交的文件保留，不产生半成品；取消后可直接重试。
-- 完成页：路径、大小、耗时、清单摘要与跳过项（`skippedWorkspaces`）；按钮「打开所在文件夹」「复制路径」。
+- 完成页：路径、大小、耗时、清单摘要与跳过项（`skippedWorkspaces`）；按钮「复制路径」。
 
 ### FR-6 导入：选择与校验（v0.2 增强）
 
@@ -485,14 +485,14 @@ DSH 没有“会话/工作区导入导出”的官方能力（只有单会话日
 manifest.json
 README.txt
 sessions/
-  <slug>/<session-id>/session.v4.jsonl.zstd
+  <session-id>/session.v4.jsonl.zstd
 attachments/
   v1/objects/<xx>/<hash>
+  v1/file-objects/<xx>/<hash>
+  v1/files/<xx>/<hash>/<文件名>
 workspaces/
   <workspace-key>/
-    meta.json            # 原标题、原路径、源平台、文件数、大小、排除项
-    mapping.json         # 源相对路径 → 包内相对路径（重命名/符号链接记录）
-    files/...            # 工作区文件
+    files/...            # 工作区文件与目录骨架（目录条目以 / 结尾；工作区元数据记在 manifest.json）
 ```
 
 `manifest.json`（v2）关键字段：
@@ -517,7 +517,7 @@ workspaces/
       "workspaceKey": "ws-1",
       "messageCount": 42,
       "sizeBytes": 302044,
-      "path": "sessions/--F-PersonalProjects-python-~65B0~5EFA~6587~4EF6~5939--/session-0cf30744.../session.v4.jsonl.zstd",
+      "path": "sessions/session-0cf30744-2d48-4c48-bcf8-9bc4dabb7e88/session.v4.jsonl.zstd",
       "sha256": "..."
     }
   ],
@@ -531,14 +531,13 @@ workspaces/
       "fileCount": 128,
       "sizeBytes": 45678901,
       "excluded": ["node_modules"],
-      "root": "workspaces/ws-1/files",
-      "mapping": "workspaces/ws-1/mapping.json"
+      "root": "workspaces/ws-1/files"
     }
   ]
 }
 ```
 
-`mapping.json` 记录每个条目的：源相对路径、包内相对路径、类型（file/dir/symlink）、原始权限位、mtime、转换动作（none/renamed/dereferenced/skipped）。
+> 注：`manifest.workspaces[].mapping` 为可选字段（供兼容与扩展预留）；当前实现将工作区元数据直接写入 `manifest.json`，不在包内额外生成 `meta.json` / `mapping.json`。
 
 ---
 
@@ -554,8 +553,8 @@ workspaces/
    - 跨平台时再解压事件帧，仅改写 `working-directory/change` 的 `data.cwd`（ADR-0017），其余事件保持原样；
    - 工作区用 `workspaces.create({path})` 登记（路径必须已存在且合法）。
 4. **会话写入**：写新的 generation 文件（不覆盖已提交文件）；同 id 冲突时按 FR-10 处理。
-5. **进度**：Host `@Remote({ mode: 'stream' })` 推送；Client 订阅。
-6. **UI 入口**：`sidebar.panellist` + `ctx.layout.selectPanel('mover')`；页面注册在 `main` slot（key `mover`）；备用 `settings.section`。
+5. **进度**：Host 侧任务注册表（`src/host/task-registry.js`）+ `POST /api/mover/exec` 的 `task.start` / `task.poll` / `task.cancel`（Client 500 ms 轮询，ADR-0021）。
+6. **UI 入口**：`sidebar.footer.action` + 可拖动浮层 `shell.overlay`（`id: 'mover-overlay'`）；备用 `settings.section`。
 
 ### 主要风险
 
@@ -604,18 +603,18 @@ workspaces/
 
 ## 12. 决策与未决项
 
-已确认决策的完整记录见 `docs/DECISIONS.md`；下表为 v1.0 基线决策，v1.1 之后新增的决定（ADR-0007~0017）以该文件为准：
+已确认决策的完整记录见 `docs/DECISIONS.md`；下表为 v1.0 基线决策，v1.1 之后新增的决定（ADR-0007~0023）以该文件为准：
 
 | 编号 | 主题 | 状态 |
 |---|---|---|
 | ADR-0001 | 平台支持矩阵与迁移方向 | Accepted |
 | ADR-0002 | 选择模型：工作区 → 对话树 | Accepted |
 | ADR-0003 | 符号链接与权限位策略 | Accepted |
-| ADR-0004 | CLI 入口 | Accepted（阶段待定） |
+| ADR-0004 | CLI 入口 | Accepted（已由 ADR-0009 落地） |
 | ADR-0005 | 会话头 cwd 改写 | Accepted |
 | ADR-0006 | 导入冲突与默认值 | Accepted |
 
-**未决项（不阻塞开发）**：CLI 入口的阶段与命名（`dsh mover` 子命令 vs 独立包）。
+**已决项**：CLI 入口已按 ADR-0009（M6）落地为独立 CLI `dsh-pack-and-go`（`src/cli/index.js`，支持 `export` / `import` / `repair`）。
 
 ---
 

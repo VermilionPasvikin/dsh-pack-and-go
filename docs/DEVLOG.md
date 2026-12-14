@@ -1605,3 +1605,24 @@ e2e 16 项 / 15 通过 / 0 失败 / 1 跳过（合计 281 / 272 / 0 / 9），与
 - `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"`：**276 项 / 267 通过 / 0 失败 / 9 跳过**（较 281 减少已删除的 `backup.test.mjs` 5 项）。
 
 **状态**：代码与脚本清理完成；文档同步在下一独立提交中完成。
+
+## 173 · 2026-12-14 · 对齐文档漂移至 0.3.2 实现与 SPEC v1.9
+
+**背景**：按逐项核实结果，将仓库内滞后于源码实现的文档统一对齐当前 0.3.2 / SPEC v1.9 / M0–M14 状态（代码清理已于 devlog 172 单独提交）。
+
+**变更（仅文档，未改代码）**
+- `README.md`：版本与徽章更新至 `0.3.2` / `SPEC v1.9` / `276` 项测试；移除 CLI 示例中不存在的 `--files`，补齐 `--no-machine-name` 与 `repair` 命令；同步 ADR-0017 改写范围、`manifest.source.machineName`、ADR-0019 四步判据、三平台 CI 与长任务进度/取消说明。
+- `AGENTS.md`：规格版本改为指向 `docs/SPEC.md`（冻结后经 ADR 升版）。
+- `docs/INDEX.md`：状态位更新至 2026-12-14、M0–M14 全部完成、0.3.2 已发布与 dsh-market 已收录、`TEST-CASES.md (v1.9)`。
+- `docs/TASKS.md`：§3 进度更新至 M0–M14 全部 ✅ 与 0.3.2 已发布，补记 T14.1–T14.3，删去重复的 T11.5 行。
+- `docs/RELEASE.md`：修正两处「包格式仍 v1」为 `v2（schemaVersion: 2）`，删去「当前未占用」。
+- `docs/SPEC.md`：头部状态改为 `已冻结 v1.9`；对齐 FR-1/§9 的 UI 落点（`sidebar.footer.action` + `shell.overlay`）、FR-5 按钮、§8 实际包布局（`sessions/<session-id>/...`，不生成 `meta.json`/`mapping.json`）、§9 进度实现（任务注册表 + `/api/mover/exec`）与 §12 已决项。
+- `docs/DESIGN.md`：更新状态、实际目录结构、CLI 现状、§3.2 导出排除（`.git` 默认保留）、UI→Host 主/兜底双通道与 UI 落点、`applyImport` 模块归属与 §4.1 ADR-0017 补充/补充二。
+- `docs/IMPORT-BEHAVIOR-TREE.md`：将 §7 全部 10 条已定决策回填至前文对应节点（0.7/1.4/2.4/2.5/2.6/3.4/3.5/3.7/4.2/4.4）并删除 §7（节点 5.2 原未在 §7 中，保持原样）。
+- `docs/TEST-CASES.md`：升版至 v1.9，补齐 v1.8/v1.9 用例（E-16~E-19、I-26~I-31）、覆盖矩阵与 2026-12-14 执行记录（276 项 / 267 通过 / 9 跳过）。
+- `docs/ACCEPTANCE.md`、`docs/FINAL-REPORT.md`：按用户确认保留「取消功能与精确进度不做」表述，其余版本号（0.3.2 / SPEC v1.9）、测试数（276 项）与三平台 CI / Linux B2 状态对齐当前事实。
+
+**验证**
+- `git diff --stat` 核对变更仅限 12 个文档文件；全量单测与 `npm run check` 已在 devlog 172 实测通过（276 项 / 267 通过 / 0 失败 / 9 跳过）。
+
+**状态**：文档与源码漂移清理完成；按纪律未自动 `git push`。

@@ -1,29 +1,32 @@
 # 技术设计
 
-> 状态：**骨架**（规格 v1.0 已冻结；实现前补全并随代码更新）。
+> 状态：**现行设计**（对应 SPEC v1.9 与 0.3.2 实现）。
 > 需求见 [SPEC.md](SPEC.md)，决策见 [DECISIONS.md](DECISIONS.md)。
 
 ## 1. 形态与边界
 
 - **形态**：DSH Cordis bundle（Host + Client），安装到目标 DSH profile。
-- **Host**（Node，DSH 进程内）：文件搬运、zstd 帧改写、平台预检、与 DSH 服务对接、进度流。
-- **Client**（浏览器 React 组件）：选择树、导出/导入流程、进度、错误态。
-- **CLI**（阶段待定，ADR-0004）：与 UI 共用 core，不依赖 Cordis / 浏览器 API。
+- **Host**（Node，DSH 进程内）：文件搬运、zstd 帧改写、平台预检、与 DSH 服务对接、`/api/mover/exec` 与长任务注册表。
+- **Client**（浏览器 React 组件）：浮层面板、选择树、导出/导入流程、进度条与取消、错误态。
+- **CLI**（已实现，ADR-0009）：`src/cli/index.js`（`dsh-pack-and-go export / import / repair`），与 UI 共用 core，不依赖 Cordis / 浏览器 API。
 - **不做**：云同步、网络传输、凭据搬运、自动重启 DSH。
 
-## 2. 模块划分（规划，实现时更新）
+## 2. 模块划分（当前结构）
 
 ```
 src/
-  core/           # 纯 Node：包格式、manifest、校验、平台预检、路径映射
-  core/zstd/      # 帧扫描、首帧解码、重压缩、拼接、自校验
-  core/workdir/   # 工作区扫描、排除规则、跨平台转换、报告
-  host/           # Cordis 插件：服务、任务编排、Remote 进度流、DSH 服务适配
-  client/         # Web UI：页面、选择树、流程状态机
-  cli/            # 待定（ADR-0004）
+  core/           # 纯 Node（平铺）：包格式/manifest、zstd 帧扫描与改写、路径规则与安全净化、
+                  # 预检、工作区扫描、zip 读写/流式写入、导入规划(plan-import)、原子提交(apply-import)、
+                  # 工作区标题消歧(workspace-title)、进度协议、错误码
+  host/           # Cordis 插件：catalog、commands、exec-route、task-registry、register、rebuild、index
+  client/         # Web UI：单文件 client.js（侧边栏入口、shell.overlay 浮层、选择树、进度与取消）
+  cli/            # 独立 CLI：src/cli/index.js（export / import / repair）
+scripts/
+  compat/         # 宿主跨版本检出/基线冻结/探测脚本（ADR-0018）
 tests/
-  unit/           # core 单元测试
-  e2e/            # 一次性 DSH_HOME 下的端到端
+  unit/           # core 与 host 单元测试
+  e2e/            # 一次性 DSH_HOME 下的端到端与 CDP 浏览器脚本
+  compat/         # 跨版本维护脚本测试
 ```
 
 ## 3. 数据流
@@ -34,7 +37,7 @@ tests/
 
 ## 3.1 导入行为决策树（强制指定目录模式，2026-11-11）
 
-> 与 `IMPORT-BEHAVIOR-TREE.md` 保持同步；此处为技术文档版本。
+> 本节为现行 v1.8/v1.9 决策树；`IMPORT-BEHAVIOR-TREE.md` 为 2026-11-11 的基线决策表。
 
 ```
 开始导入
@@ -114,7 +117,7 @@ tests/
 │  └─ 父目录不存在 → 红字报错
 ├─ 工作区文件（勾选「将工作区一并导出」）
 │  ├─ 按会话 cwd 去重扫描
-│  ├─ 默认排除 node_modules/.git 等；「全量打包」不排除；额外排除目录叠加
+│  ├─ 默认排除 node_modules/.venv/dist 等（.git 默认保留）；「全量打包」不排除；额外排除目录叠加
 │  ├─ 预检（默认执行，ADR-0012）→ 跨平台风险统计，附在结果文本
 │  └─ 扫描失败/不可读 → 跳过该工作区并记录
 ├─ 附件（勾选「包含附件」）
@@ -163,16 +166,15 @@ tests/
 - 工作区路径：`Workspace.path`（canonical）
 - 附件根：attachment 服务 / `DSH_HOME` 配置
 
-### UI→Host 通信（ADR-0008）
+### UI→Host 通信（ADR-0008 / ADR-0011 / ADR-0021）
 
 - 纯 JS 插件不使用 Typert `@Remote`（它需要 TS 源码分析与 Client 契约生成）。
-- Host 用 `ctx.commands.register` 注册 `mover` 命令（导出/导入）。
-- Client 通过已有的 `ctx.remote.commands.execute()` 调用；等待期显示“转圈 + 阶段文案”。
-- `src/core/progress.js` 的帧协议保留给未来的流式方案 A；当前命令返回一次性文本结果。
+- **主通道（ADR-0011）**：Host 通过 `connection.fetch.register` 注册 `POST /api/mover/exec`（不依赖会话上下文、不写会话日志，请求体上限 32 MiB）；长任务（`export`/`import`）走 `task.start` / `task.poll` / `task.cancel`（ADR-0021），短操作（`list`/`find`/`size`/`inspect`）同步返回。
+- **兜底通道（ADR-0008）**：Host 同时用 `ctx.commands.register` 注册 `mover` 命令，当 exec 路由不可用时 Client 回退到 `ctx.remote.commands.execute()`。
 
 ### Client UI 落点
 
-- `sidebar.panellist` + `main`（key `mover`）+ `settings.section` 兜底
+- `sidebar.footer.action`（侧边栏底部入口）+ `shell.overlay`（`id: 'mover-overlay'` 可拖动浮层）+ `settings.section` 兜底
 
 ### 进度协议（T2.3；v1.9 改为任务注册表 + 轮询，ADR-0021）
 
@@ -201,7 +203,7 @@ tests/
 - `planImportTargets({ manifest, targetRoot, platform, registeredPathKeys, exists, existsNonEmpty })`
   ——**纯函数，无 I/O**；返回 `{ targets: [{ workspaceKey, title, path, action, reason, conversions }], conflicts, conversions }`。
   四步判据见 ADR-0019 §2；`exists`/`existsNonEmpty` 由调用方注入（host 用 fs，单测用内存表）。
-- `applyImport({ buffer, sessionRoot, targetRoot, backupRoot, ... })`——暂存写入 + 目录级 rename 提交；
+- `applyImport({ buffer, sessionRoot, targetRoot, backupRoot, ... })`（位于 `src/core/import-pack.js`，底层调用 `src/core/apply-import.js` 的暂存与 `commitStagedDirectory` 原语）——暂存写入 + 目录级 rename 提交；
   失败删除暂存，已覆盖文件在覆盖前备份到 `<backupRoot>/<时间戳>/workspaces/...`。**host 命令与 CLI
   共用本函数**（不再各自一套实现，ADR-0023）。
 - `resolveWorkspaceTitle({ title, targetPath, existingPathKeys, existingTitles })`——Host 与 CLI 共用的
@@ -224,13 +226,14 @@ tests/
 - exec 路由：`task.start` / `task.poll` / `task.cancel`（同一 `/api/mover/exec` 入口，ADR-0011）。
   预计 >2 s 的 `export`/`import` 走任务通道；短操作（`list/find/size/inspect`）仍同步。
 
-## 4.1 会话日志改写策略（ADR-0007 / ADR-0017）
+## 4.1 会话日志改写策略（ADR-0007 / ADR-0017 及其补充）
 
 - **header 改写**：只解压首帧、改 `cwd`/`id`/`parentSession`，其余帧字节原样拼接；
-- **状态事件改写**：仅跨平台导入且 `targetCwd` 存在时启用；首帧保持原样，只解压事件帧，仅改 `working-directory/change` 的 `data.cwd`，按行边界重压（默认 1 MB/帧，checksum 跟随原帧）；
-- **触发条件**：`manifest.source.platform !== targetPlatform`；同平台保持 ADR-0007 方案 A 的字节保真；
-- **映射**：源根下 → 目标根 + 相对路径（分隔符转目标平台，win32 忽略大小写）；源根外/源根缺失 → 目标根；
-- **已知边界**：包内会话无 `workspaceKey`（无 `targetCwd`）时不改写，跨平台仍可能打不开（见 SPEC §9）。
+- **状态事件改写（ADR-0017）**：跨平台导入且 `targetCwd` 存在时，改写 `working-directory/change` 的 `data.cwd`（按行边界重压，默认 1 MB/帧，checksum 跟随原帧）；
+- **结构化文件引用改写（ADR-0017 补充）**：重定位导入（源 cwd ≠ 目标 cwd，含同平台换目录）时，将 `deliverables/presented` 的文件路径改为工作区相对 POSIX 路径，并将 `tool` 事件的 `meta.cwd` 映射到目标 cwd；另提供 CLI `repair` 命令修复已导入会话的失效绝对路径；
+- **权限预设归一化（ADR-0017 补充二）**：导入/repair 时将源机器的 `auto` 权限预设归一化为 `workspace-write`（sandbox `danger-full-access`→`workspace-write`、approval `never`→`ask`），避免目标 profile 报「Session unavailable」；
+- **映射**：源根下 → 目标根 + 相对路径（分隔符转目标平台，win32 忽略大小写）；源根外/源根缺失 → 目标根；历史消息正文不改；
+- **已知边界**：包内会话无 `workspaceKey`（无 `targetCwd`）时不改写 cwd，跨平台仍可能打不开（见 SPEC §9）。
 
 ## 5. 包格式
 

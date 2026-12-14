@@ -227,7 +227,7 @@
 
 ## 3. 当前进度
 
-- 当前里程碑：**M0–M13 全部 ✅**；0.3.0 / 0.3.1 / 0.3.2 均已就绪，0.3.2 待发布（发布命令见 `docs/RELEASE.md`）。M0–M10 任务全部 ✅（2026-11-24：T10.8 发布与验证完成——npm 0.2.3 发布、origin/main=66ef20e、v0.2.3 tag 在 origin，安装/启动/CLI 往返验证全通过，详见 DEVLOG 151）。
+- 当前里程碑：**M0–M14 全部 ✅**；0.3.2 已发布至 npm 并打 `v0.3.2` tag（2026-11-27，DEVLOG 170），dsh-market 已收录（DEVLOG 171）。M0–M10 任务全部 ✅（2026-11-24：T10.8 发布与验证完成——npm 0.2.3 发布、origin/main=66ef20e、v0.2.3 tag 在 origin，安装/启动/CLI 往返验证全通过，详见 DEVLOG 151）。
 - 2026-11-27：**T11.1 完成**——代码审查（AgentCompare 版本 B）14 条问题逐条复核全部成立，方案经用户批准后落地 ADR-0019/ADR-0020、SPEC v1.8、DESIGN §3.1/§4 与本节任务表（详见 DEVLOG 152）。
 - 2026-11-27：**T11.2 完成**——`zip-reader` 拆出只读中央目录层，`listZip` 不再解压、`compressedSize` 为真实值，新增 `readZipEntry` 与 4 GiB 解压总量上限（`E_PACK_TOO_LARGE`），`inspectPack` 只解压 manifest；单测 14/14、unit 215/207、e2e 16/15（详见 DEVLOG 153）。
 - 2026-11-27：**T11.3 完成**——新增纯函数 `planImportTargets`（四步判据 + ` (n)` 顺延 + 标题净化 + 冲突报告），`plan-import` 单测 18/18、unit 224/216（详见 DEVLOG 154）。
@@ -248,6 +248,7 @@
 - 2026-11-27：**T13.4 完成**——尺寸估算 loading 与依赖补全、诊断行与 `mover-debug.log` 由 `DSH_PACK_AND_GO_DEBUG` 门控、启动修复轮询降频；commands 25/24、全量 267/259（DEVLOG 165）。
 - 2026-11-27：**T13.5 完成**——删除零引用实现（`buildPathMap`/`mapCwdForWorkspace`/`stageAttachments`/`createBackupTransaction`），新增 `resolveWorkspaceTitle` 统一 Host/CLI 标题规则，修复净化正则缺 `g` 的真实缺陷；全量 265/257、e2e 16/15、手测 PASS（DEVLOG 166）。
 - 2026-11-27：**T13.6 完成**——0.3.2 版本与发布材料就绪（README/RELEASE/INDEX/TASKS），全量 281/272 两连、`npm pack` 43 文件、真实宿主 boot 通过（DEVLOG 167）。
-- 待办：无（M0–M13 全部完成）。后续宿主更新维护动作按 `docs/UPSTREAM-COMPAT.md` 触发。
+- 2026-11-27：**T14.1–T14.2 完成**——新增 `.github/workflows/cross-platform.yml`（三平台纯 Node 测试 + Ubuntu 真实宿主 boot），首轮全绿无需修复（DEVLOG 168–169）。
+- 2026-12-01：**T14.3 完成**——0.3.2 发布确认（npm `latest = 0.3.2`，远端 `v0.3.2` tag 一致，DEVLOG 170）；2026-12-06 补齐 dsh-market 已收录状态（DEVLOG 171）。
+- 待办：无（M0–M14 全部完成）。后续宿主更新维护动作按 `docs/UPSTREAM-COMPAT.md` 触发。
 - 阻塞/暂缓：T9.2 取消功能、T9.4 精确进度原为「用户决定不做」（2026-11-11），**已由 ADR-0021 取代**（2026-11-27 CODE REVIEW 全项修复目标）；无其余阻塞。
-- 2026-11-27：**T11.5 完成**——新增 `apply-import` 原语（暂存目录 + 目录级 rename + 失败清理 + 覆盖回滚）与 `applyImport` 共用流水线，host/CLI 统一走「规划 → 预检 → 原子写盘」，覆盖未知会话改为写盘前失败，工作区文件覆盖纳入备份；顺带修复 zip-stream 清理竞态（P2-14 ②）；unit+e2e 254/245/0/9 连跑三次全绿，CLI 手测 11/11（详见 DEVLOG 156）。
