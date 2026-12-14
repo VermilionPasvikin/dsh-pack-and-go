@@ -13,7 +13,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -78,17 +78,27 @@ test('probe-host：输出合法 JSON 与 hint（退出码 0 或 2）', (t) => {
   if (!parsed.ok) assert.equal(typeof parsed.hint, 'string')
 })
 
-test('基线快照文件存在且结构完整', () => {
-  const path = join(ROOT, 'docs/compat/baseline/0.2.2-rc.2.json')
-  assert.ok(existsSync(path), '缺少 docs/compat/baseline/0.2.2-rc.2.json')
-  const snapshot = JSON.parse(readFileSync(path, 'utf8'))
-  assert.equal(snapshot.schemaVersion, 1)
-  assert.equal(snapshot.dshVersion, '0.2.2-rc.2')
-  assert.ok(Object.keys(snapshot.packages).length >= 14, '基线包数量异常')
-  for (const [name, entry] of Object.entries(snapshot.packages)) {
-    assert.equal(typeof entry.version, 'string', `${name}.version`)
-    assert.equal(typeof entry.integrity, 'string', `${name}.integrity`)
-    assert.ok(Object.keys(entry.files).length > 0, `${name} 没有任何契约文件`)
+test('全部基线快照文件存在且结构与哈希签名完整', () => {
+  const baselineDir = join(ROOT, 'docs/compat/baseline')
+  const files = readdirSync(baselineDir)
+    .filter((name) => name.endsWith('.json'))
+    .sort()
+  assert.ok(files.includes('0.3.0-rc.1.json'), '缺少最新基线 0.3.0-rc.1.json')
+  for (const file of files) {
+    const version = file.slice(0, -'.json'.length)
+    const snapshot = JSON.parse(readFileSync(join(baselineDir, file), 'utf8'))
+    assert.equal(snapshot.schemaVersion, 1, `${file} schemaVersion`)
+    assert.equal(snapshot.dshVersion, version, `${file} dshVersion`)
+    assert.ok(Object.keys(snapshot.packages).length >= 14, `${file} 基线包数量异常`)
+    for (const [name, entry] of Object.entries(snapshot.packages)) {
+      assert.equal(typeof entry.version, 'string', `${file} ${name}.version`)
+      assert.equal(typeof entry.integrity, 'string', `${file} ${name}.integrity`)
+      const hashes = Object.values(entry.files)
+      assert.ok(hashes.length > 0, `${file} ${name} 没有任何契约文件`)
+      for (const hash of hashes) {
+        assert.match(String(hash), /^[0-9a-f]{64}$/, `${file} ${name} 文件 sha256 非法`)
+      }
+    }
   }
 })
 
@@ -96,9 +106,9 @@ test('check-upstream：同版本检出返回无变化且退出码 0（需网络�
   if (!NETWORK) return t.skip('设置 DSH_COMPAT_NETWORK=1 以运行网络用例')
   const result = runNode(join(ROOT, 'scripts/compat/check-upstream.mjs'), [
     '--baseline',
-    join(ROOT, 'docs/compat/baseline/0.2.2-rc.2.json'),
+    join(ROOT, 'docs/compat/baseline/0.3.0-rc.1.json'),
     '--target',
-    '0.2.2-rc.2',
+    '0.3.0-rc.1',
   ])
   if (result === null) return t.skip('环境禁止 spawn 子进程')
   assert.equal(result.status, 0, result.stderr)
@@ -106,7 +116,7 @@ test('check-upstream：同版本检出返回无变化且退出码 0（需网络�
   assert.deepEqual(JSON.parse(line), {
     ok: true,
     changed: false,
-    baseline: '0.2.2-rc.2',
-    target: '0.2.2-rc.2',
+    baseline: '0.3.0-rc.1',
+    target: '0.3.0-rc.1',
   })
 })

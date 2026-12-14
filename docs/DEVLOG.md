@@ -138,3 +138,18 @@
 - `npm run check` 通过（语法、版本/SPEC/基线一致性与文档链接全绿）；人工核对 `docs/compat/reports/fix-0.3.0-rc.1.md` 相对路径目标 `docs/DECISIONS.md` 存在。
 
 **状态**：文档细节修正完成，工作区干净可推送触发远端三平台 CI 与 `host-boot`。
+
+## 184 · 2026-12-14 · 修复宿主归组路径大小写折叠与自检探针互斥并补全基线校验
+
+**背景**：跨平台 CI 专项审计检出 3 处代码与测试缺口：① `src/host/index.js` 启动归组修复对所有平台无条件 `.toLowerCase()`，在 Linux 大小写敏感文件系统上可能误合并同目录不同大小写工作区；② `DSH_PACK_AND_GO_SELFTEST_*` 探针采用 `else if` 互斥分支（导致组合探针被短路）、导入/导出探针未走生产入口 `importPack`/`exportAllSessions`，且无 `TEMP` 环境变量时会把 `mover-selftest.log` 写进当前工作目录；③ `tests/compat/cli.test.mjs` 仅硬编码校验旧基线 `0.2.2-rc.2.json`。
+
+**变更**
+- `src/host/index.js`：抽取 `normalizeWorkspacePathKey`（仅 `win32` 按小写折叠，POSIX 保留大小写）与 `repairWorkspaceGrouping`；抽取 `runSelftestProbes` 按 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD → DONE` 因果顺序串联执行，导入/导出探针直接复用生产入口 `importPack` 与 `exportAllSessions`，`logLine` 默认写 `os.tmpdir()/mover-selftest.log` 并支持 `DSH_PACK_AND_GO_SELFTEST_LOG` 隔离文件。
+- `tests/unit/host-index.test.mjs`（新增）：覆盖 `normalizeWorkspacePathKey`、`repairWorkspaceGrouping`（Linux 区分大小写 / Windows 折叠）与 `runSelftestProbes` 全链路串联不短路。
+- `tests/compat/cli.test.mjs`：遍历校验 `docs/compat/baseline/*.json` 全部基线快照结构与 64 位十六进制 sha256 签名，并将联网同版本复检对齐到 `0.3.0-rc.1`。
+- `docs/INDEX.md`：更新最近变更指针至 184。
+
+**验证**
+- `node --test --experimental-test-isolation=none "tests/unit/host-index.test.mjs" "tests/compat/cli.test.mjs"` 通过；全量套件（含 `DSH_COMPAT_NETWORK=1`）332 项 / 323 通过 / 0 失败 / 9 跳过。
+
+**状态**：宿主自检与路径归一修复完成；下一步落地跨平台 CI 双向工件接力与双宿主 `host-boot`。
