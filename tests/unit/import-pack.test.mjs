@@ -520,18 +520,86 @@ test('同平台导入不改写事件字节（ADR-0007 保真）', async () => {
     const result = await importSessionsToDisk({
       buffer: makePack(bytes),
       sessionRoot,
-      pathMap: { byKey: { w1: 'C:\\target\\proj' } },
+      pathMap: { byKey: { w1: 'F:\\proj' } },
       targetPlatform: 'win32',
     })
     const written = result.written[0]
     assert.equal(written.cwdEventsRewritten, undefined)
 
     const events = decodeEvents(await readFile(written.path))
-    assert.equal(events[0].cwd, 'C:\\target\\proj')
+    assert.equal(events[0].cwd, 'F:\\proj')
     assert.equal(
       events.find((event) => event.type === 'working-directory/change').data.cwd,
       'F:\\proj\\src',
     )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('同平台换目录重定位导入触发 workspace-root/change 改写并剥离 host', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-import-'))
+  try {
+    const sessionRoot = join(dir, 'sessions')
+    await mkdir(sessionRoot, { recursive: true })
+    const bytes = makeEventSessionBytes({
+      events: [
+        {
+          type: 'workspace-root/change',
+          seq: 1,
+          data: { cwd: 'F:\\proj\\src', host: { id: 'ssh-prod', cwd: '/srv/app' } },
+        },
+        { type: 'turn/end', seq: 2 },
+      ],
+    })
+    const result = await importSessionsToDisk({
+      buffer: makePack(bytes),
+      sessionRoot,
+      pathMap: { byKey: { w1: 'C:\\target\\proj' } },
+      targetPlatform: 'win32',
+    })
+    const written = result.written[0]
+    assert.equal(written.cwdEventsRewritten, 1)
+
+    const events = decodeEvents(await readFile(written.path))
+    assert.equal(events[0].cwd, 'C:\\target\\proj')
+    const change = events.find((event) => event.type === 'workspace-root/change')
+    assert.equal(change.data.cwd, 'C:\\target\\proj\\src')
+    assert.equal(Object.hasOwn(change.data, 'host'), false)
+    assert.deepEqual(events.find((event) => event.type === 'turn/end'), { type: 'turn/end', seq: 2 })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('跨平台导入 workspace-root/change 映射本机 cwd 且剥离远端 host', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-import-'))
+  try {
+    const sessionRoot = join(dir, 'sessions')
+    await mkdir(sessionRoot, { recursive: true })
+    const bytes = makeEventSessionBytes({
+      events: [
+        {
+          type: 'workspace-root/change',
+          seq: 1,
+          data: { cwd: 'F:\\proj', host: { id: 'ssh-prod', cwd: '/srv/app' } },
+        },
+      ],
+    })
+    const result = await importSessionsToDisk({
+      buffer: makePack(bytes),
+      sessionRoot,
+      pathMap: { byKey: { w1: '/target/proj' } },
+      targetPlatform: 'linux',
+    })
+    const written = result.written[0]
+    assert.equal(written.cwdEventsRewritten, 1)
+    const events = decodeEvents(await readFile(written.path))
+    assert.equal(events[0].cwd, '/target/proj')
+    const change = events.find((event) => event.type === 'workspace-root/change')
+    assert.equal(change.data.cwd, '/target/proj')
+    assert.equal(Object.hasOwn(change.data, 'host'), false)
+    assert.equal(JSON.stringify(change).includes('/srv/app'), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -645,6 +713,77 @@ test('applyImport：覆盖策略下未知会话在写盘前失败，不留半成
     // 预检失败发生在写盘前：会话目录与暂存目录都不能出现。
     assert.equal(existsSync(sessionRoot), false)
     assert.equal(existsSync(targetRoot), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('applyImport：nonJsonlSessionIds 默认跳过且不写盘', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-apply-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = join(dir, 'target')
+    const result = await applyImport({
+      buffer: makeApplyImportPack(),
+      sessionRoot,
+      targetRoot,
+      platform: 'win32',
+      nonJsonlSessionIds: ['s1'],
+    })
+    assert.equal(result.written.length, 0)
+    assert.deepEqual(result.skipped, ['s1'])
+    assert.equal(existsSync(sessionRoot), false)
+    assert.equal(existsSync(targetRoot), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('applyImport：nonJsonlSessionIds 覆盖在写盘前以 PACK_INVALID 精确拒绝', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-apply-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = join(dir, 'target')
+    await assert.rejects(
+      () =>
+        applyImport({
+          buffer: makeApplyImportPack(),
+          sessionRoot,
+          targetRoot,
+          platform: 'win32',
+          policy: { session: 'overwrite' },
+          existingSessionIds: ['s1'],
+          nonJsonlSessionIds: ['s1'],
+        }),
+      (error) =>
+        error instanceof MoverError &&
+        error.code === ERROR_CODES.PACK_INVALID &&
+        error.message ===
+          '对话 s1 当前由 SQLite 存储托管，不支持文件级覆盖；请改用「跳过」策略。',
+    )
+    assert.equal(existsSync(sessionRoot), false)
+    assert.equal(existsSync(targetRoot), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('applyImport：目标存在 SQLite 会话时全新会话仍写入 JSONL', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-apply-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = join(dir, 'target')
+    const result = await applyImport({
+      buffer: makeApplyImportPack({ sessionId: 's2' }),
+      sessionRoot,
+      targetRoot,
+      platform: 'win32',
+      existingSessionIds: ['s1'],
+      nonJsonlSessionIds: ['s1'],
+    })
+    assert.equal(result.written.length, 1)
+    assert.equal(result.written[0].id, 's2')
+    assert.ok(existsSync(result.written[0].path))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

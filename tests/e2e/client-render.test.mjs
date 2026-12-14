@@ -190,6 +190,60 @@ for (const [localeId, label] of [
   })
 }
 
+test('任务进度视图在 factory 作用域读取 STAGE_LABELS（无 TDZ）', async () => {
+  const { module } = await loadClientModule()
+  const texts = { taskRunning: '正在执行', taskCancel: '取消' }
+  const tree = renderNode(
+    module._test.taskProgressView(
+      { stage: 'pack-sessions', done: 1, total: 4, message: '打包中' },
+      texts,
+      () => {},
+    ),
+  )
+  const text = collectText(tree).join('')
+  assert.match(text, /正在执行：打包对话/)
+  assert.match(text, /1\/4/)
+  assert.match(text, /打包中/)
+  assert.equal(module._test.STAGE_LABELS['pack-sessions'], '打包对话')
+
+  const unknown = module._test.taskProgressView(
+    { stage: 'custom-stage', done: 0, total: 0 },
+    texts,
+    () => {},
+  )
+  assert.match(collectText(renderNode(unknown)).join(''), /正在执行：custom-stage/)
+})
+
+test('SQLite 不可导出会话在客户端选择逻辑中被跳过', async () => {
+  const { module } = await loadClientModule()
+  const nonExportable = new Set(['s2'])
+  const sessions = [
+    { sessionId: 's1' },
+    { sessionId: 's2' },
+    { sessionId: 's3' },
+  ]
+  assert.equal(module._test.isExportableSession('s2', nonExportable), false)
+  assert.equal(module._test.isExportableSession('s1', nonExportable), true)
+  assert.deepEqual(
+    [...module._test.toggleSessionSelection(new Set(), 's2', nonExportable)],
+    [],
+  )
+  assert.deepEqual(
+    [...module._test.toggleGroupSelection(new Set(), sessions, nonExportable)],
+    ['s1', 's3'],
+  )
+  assert.deepEqual(
+    [
+      ...module._test.toggleGroupSelection(
+        new Set(['s1', 's3']),
+        sessions,
+        nonExportable,
+      ),
+    ],
+    [],
+  )
+})
+
 test('树按 cwd 归组，session.list 不可用时回退', async () => {
   const { module } = await loadClientModule()
   const group = module._test.groupFromWorkspaces

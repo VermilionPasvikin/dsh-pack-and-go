@@ -63,13 +63,51 @@ export async function rebuildSessionViaService(input) {
     await readHandle.close()
   }
 
+  // 保留源会话的谱系/状态字段（DSH 0.3.0 的 origin side/rewind 等，ADR-0024）。
+  // stat 缺失或失败时安全回落旧默认行为，不阻断重建。
+  let sourceHeader
+  if (typeof sessionPersistence.stat === 'function') {
+    try {
+      const statResult = await sessionPersistence.stat(sourceId)
+      if (statResult && typeof statResult === 'object') {
+        sourceHeader =
+          statResult.header && typeof statResult.header === 'object'
+            ? statResult.header
+            : statResult
+      }
+    } catch (error) {
+      if (input.logger && typeof input.logger.warn === 'function') {
+        input.logger.warn(
+          '[dsh-pack-and-go] rebuild stat failed',
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+    }
+  }
+
   const newId = input.newId ?? `session-${randomUUID()}`
+  const sourceParent =
+    sourceHeader && typeof sourceHeader.parentSession === 'string'
+      ? sourceHeader.parentSession
+      : undefined
+  const parentSession = input.parentSession ?? sourceParent
   const header = {
     version: SESSION_FORMAT_VERSION,
     id: newId,
     createdAt: input.createdAt ?? Date.now(),
-    isSeeded: false,
-    delegationDepth: 0,
+    isSeeded:
+      sourceHeader && typeof sourceHeader.isSeeded === 'boolean'
+        ? sourceHeader.isSeeded
+        : false,
+    delegationDepth:
+      sourceHeader && typeof sourceHeader.delegationDepth === 'number'
+        ? sourceHeader.delegationDepth
+        : 0,
+    ...(sourceHeader && sourceHeader.origin !== undefined ? { origin: sourceHeader.origin } : {}),
+    ...(sourceHeader && sourceHeader.agentPreset !== undefined
+      ? { agentPreset: sourceHeader.agentPreset }
+      : {}),
+    ...(parentSession !== undefined ? { parentSession } : {}),
     ...(input.newCwd !== undefined ? { cwd: input.newCwd } : {}),
   }
 

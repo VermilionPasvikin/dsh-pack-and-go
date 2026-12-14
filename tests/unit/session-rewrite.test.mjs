@@ -10,6 +10,7 @@ import {
   mapSessionCwd,
   rewriteSessionCwd,
   rewriteSessionCwdFile,
+  rewriteSessionHeader,
   rewriteSessionWorkingDirectories,
   rewriteSessionFileReferences,
   repairSessionFileReferences,
@@ -96,6 +97,38 @@ test('无 cwd 的会话可以补上 cwd', () => {
     zlib.zstdDecompressSync(out.subarray(first.start, first.end)).toString('utf8').slice(0, -1),
   )
   assert.equal(decoded.cwd, '/home/me/project')
+})
+
+test('rewriteSessionHeader 改写 cwd 时保留 origin side/rewind 等谱系字段', () => {
+  for (const origin of ['side', 'rewind', 'subagent']) {
+    const header = {
+      type: 'session',
+      version: 4,
+      id: 'session-lineage',
+      createdAt: 1,
+      isSeeded: true,
+      delegationDepth: 2,
+      cwd: 'F:\\old\\project',
+      origin,
+      agentPreset: 'plan',
+      parentSession: 'session-parent',
+    }
+    const buffer = Buffer.concat([
+      zstd(`${JSON.stringify(header)}\n`),
+      zstd('{"type":"turn/start","seq":0}\n'),
+    ])
+    const out = rewriteSessionHeader(buffer, { cwd: '/new/proj' })
+    const first = scanFrames(out)[0]
+    const rewritten = JSON.parse(
+      zlib.zstdDecompressSync(out.subarray(first.start, first.end)).toString('utf8').slice(0, -1),
+    )
+    assert.equal(rewritten.cwd, '/new/proj')
+    assert.equal(rewritten.origin, origin)
+    assert.equal(rewritten.isSeeded, true)
+    assert.equal(rewritten.delegationDepth, 2)
+    assert.equal(rewritten.agentPreset, 'plan')
+    assert.equal(rewritten.parentSession, 'session-parent')
+  }
 })
 
 test('跨版本会话拒绝改写（应走方案 C）', () => {
@@ -245,6 +278,71 @@ test('rewriteSessionWorkingDirectories 只改写 working-directory/change', () =
     ),
     0,
   )
+})
+
+test('workspace-root/change 跨平台映射 cwd 并剥离远端 host（ADR-0024 方案 3A）', () => {
+  const buffer = makeEventSession({
+    events: [
+      { type: 'turn/start', seq: 0 },
+      {
+        type: 'workspace-root/change',
+        seq: 1,
+        data: {
+          cwd: 'F:\\old\\project\\src',
+          host: { id: 'ssh-prod', cwd: '/srv/app' },
+        },
+      },
+      { type: 'workspace-root/change', seq: 2, data: { cwd: 'D:\\elsewhere' } },
+      { type: 'turn/end', seq: 3 },
+    ],
+  })
+  const result = rewriteSessionWorkingDirectories(buffer, WIN_TO_POSIX)
+  assert.equal(result.rewritten, 2)
+
+  const events = decodeEventLines(result.buffer)
+  assert.equal(events.length, 4)
+  assert.equal(events[1].data.cwd, '/home/me/project/src')
+  assert.equal(Object.hasOwn(events[1].data, 'host'), false)
+  assert.equal(events[2].data.cwd, '/home/me/project')
+  assert.equal(events[0].type, 'turn/start')
+  assert.equal(events[3].type, 'turn/end')
+})
+
+test('workspace-root/change 的 cwd 已等于目标路径但含 host 仍剥离并计数', () => {
+  const buffer = makeEventSession({
+    events: [
+      {
+        type: 'workspace-root/change',
+        seq: 1,
+        data: {
+          cwd: '/home/me/project',
+          host: { id: 'ssh-prod', cwd: '/srv/app' },
+        },
+      },
+    ],
+  })
+  const result = rewriteSessionWorkingDirectories(buffer, WIN_TO_POSIX)
+  assert.equal(result.rewritten, 1)
+  assert.notEqual(result.buffer, buffer)
+  const [event] = decodeEventLines(result.buffer)
+  assert.equal(event.data.cwd, '/home/me/project')
+  assert.equal(Object.hasOwn(event.data, 'host'), false)
+  // host.cwd 是远端路径，绝不能映射 / 改写
+  assert.equal(JSON.stringify(event).includes('/srv/app'), false)
+})
+
+test('workspace-root/change 与旧 working-directory/change 混合日志均被改写', () => {
+  const buffer = makeEventSession({
+    events: [
+      { type: 'working-directory/change', seq: 1, data: { cwd: 'F:\\old\\project' } },
+      { type: 'workspace-root/change', seq: 2, data: { cwd: 'F:\\old\\project\\lib' } },
+    ],
+  })
+  const result = rewriteSessionWorkingDirectories(buffer, WIN_TO_POSIX)
+  assert.equal(result.rewritten, 2)
+  const events = decodeEventLines(result.buffer)
+  assert.equal(events[0].data.cwd, '/home/me/project')
+  assert.equal(events[1].data.cwd, '/home/me/project/lib')
 })
 
 test('没有目标事件或值未变化时返回原 Buffer', () => {
@@ -419,6 +517,30 @@ test('repairSessionFileReferences 按最长后缀修复绝对路径', async () =
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('repairSessionFileReferences 修复 workspace-root/change cwd 且保留 host', () => {
+  const buffer = makeEventsSession([
+    {
+      type: 'workspace-root/change',
+      seq: 1,
+      data: {
+        cwd: '/old/linux/project/src',
+        host: { id: 'ssh-prod', cwd: '/srv/app' },
+      },
+    },
+    {
+      type: 'workspace-root/change',
+      seq: 2,
+      data: { cwd: 'C:\\new\\target' },
+    },
+  ])
+  const result = repairSessionFileReferences(buffer, { sessionCwd: 'C:\\new\\target' })
+  assert.equal(result.rewritten, 1)
+  const events = decodeLines(result.buffer).slice(1).map((line) => JSON.parse(line))
+  assert.equal(events[0].data.cwd, 'C:\\new\\target')
+  assert.deepEqual(events[0].data.host, { id: 'ssh-prod', cwd: '/srv/app' })
+  assert.equal(events[1].data.cwd, 'C:\\new\\target')
 })
 
 test('normalizeSessionAgentState 归一化 auto 权限预设', () => {

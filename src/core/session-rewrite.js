@@ -352,21 +352,37 @@ export function rewriteSessionWorkingDirectories(buffer, input = {}) {
     if (
       event === null ||
       typeof event !== 'object' ||
-      event.type !== 'working-directory/change' ||
       event.data === null ||
       typeof event.data !== 'object'
     ) {
       return line
     }
-    if (typeof event.data.cwd !== 'string' || event.data.cwd.length === 0) return line
-    const mapped = mapSessionCwd(event.data.cwd, {
-      fromCwd,
-      toCwd,
-      sourcePlatform,
-      targetPlatform,
-    })
-    if (mapped === event.data.cwd) return line
-    event.data.cwd = mapped
+    const isLegacy = event.type === 'working-directory/change'
+    // DSH 0.3.0 起 working-directory/change 已废弃，工作目录改由
+    // workspace-root/change 事件承载（见 ADR-0024）；旧事件仍需兼容 0.2.x 包。
+    const isWorkspaceRoot = event.type === 'workspace-root/change'
+    if (!isLegacy && !isWorkspaceRoot) return line
+    let changed = false
+    if (typeof event.data.cwd === 'string' && event.data.cwd.length > 0) {
+      const mapped = mapSessionCwd(event.data.cwd, {
+        fromCwd,
+        toCwd,
+        sourcePlatform,
+        targetPlatform,
+      })
+      if (mapped !== event.data.cwd) {
+        event.data.cwd = mapped
+        changed = true
+      }
+    }
+    // 方案 3A（ADR-0024）：data.cwd 始终映射到目标本机目录；data.host 是
+    // 源机远端（如 SSH）执行句柄，迁移包不携带凭据/主机配置，必须剥离以
+    // 回落目标本机执行，绝不能把 host.cwd 当作本机路径改写。
+    if (isWorkspaceRoot && event.data.host !== undefined) {
+      delete event.data.host
+      changed = true
+    }
+    if (!changed) return line
     rewritten += 1
     return JSON.stringify(event)
   })
@@ -686,7 +702,10 @@ export function repairSessionFileReferences(buffer, input = {}) {
         }
       }
 
-      if (event.type === 'working-directory/change') {
+      if (
+        event.type === 'working-directory/change' ||
+        event.type === 'workspace-root/change'
+      ) {
         const cwd = event.data?.cwd
         if (
           typeof cwd === 'string' &&

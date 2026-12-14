@@ -6,6 +6,7 @@ import { mkdtemp, rm, mkdir, readdir, writeFile, readFile, stat, chmod } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
 
 import { buildManifest, buildPackToFile } from '../../src/core/export-pack.js'
 import { planExport } from '../../src/core/plan-export.js'
@@ -67,6 +68,58 @@ async function makeHome(dir, { sessions = [], workspaceRegistry = false } = {}) 
   return home
 }
 
+async function makeImportPack(dir, sessionId = 'session-cli-2') {
+  const targetRoot = join(dir, 'imported')
+  const sourceSession = join(dir, `src-${sessionId}.zstd`)
+  const bytes = sessionBytes(sessionId, 'F:\\Proj')
+  await writeFile(sourceSession, bytes)
+  const sourceFile = join(dir, 'a.txt')
+  await writeFile(sourceFile, 'hello')
+
+  const plan = planExport({
+    sessions: [{ packPath: `sessions/${sessionId}/session.v4.jsonl.zstd`, sizeBytes: bytes.length }],
+    workspaces: [{ key: 'ws-1', files: [{ relPath: 'a.txt', size: 5 }] }],
+    includeFiles: true,
+  })
+  const manifest = buildManifest({
+    platform: 'win32',
+    dshVersion: 'cli',
+    mode: 'sessions+workspaces',
+    sessions: [
+      {
+        id: sessionId,
+        workspaceKey: 'ws-1',
+        cwd: 'F:\\Proj',
+        messageCount: 2,
+        sizeBytes: bytes.length,
+        path: `sessions/${sessionId}/session.v4.jsonl.zstd`,
+      },
+    ],
+    workspaces: [
+      {
+        key: 'ws-1',
+        title: 'Proj',
+        sourcePath: 'F:\\Proj',
+        sourcePlatform: 'win32',
+        fileCount: 1,
+        sizeBytes: 5,
+        root: 'workspaces/ws-1/files',
+      },
+    ],
+  })
+  const pack = join(dir, 'in.dshpack')
+  await buildPackToFile({
+    plan,
+    sourcePaths: {
+      [`sessions/${sessionId}/session.v4.jsonl.zstd`]: sourceSession,
+      'workspaces/ws-1/files/a.txt': sourceFile,
+    },
+    manifest,
+    outputPath: pack,
+  })
+  return { targetRoot, sessionId, pack }
+}
+
 test('CLI export 从 DSH_HOME 生成可读包', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cli-'))
   try {
@@ -88,55 +141,7 @@ test('CLI export 从 DSH_HOME 生成可读包', async () => {
 test('CLI import 写回会话并更新 workspace.json', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cli-'))
   try {
-    const targetRoot = join(dir, 'imported')
-    const sessionId = 'session-cli-2'
-    const sourceSession = join(dir, 'src-session.zstd')
-    const bytes = sessionBytes(sessionId, 'F:\\Proj')
-    await writeFile(sourceSession, bytes)
-    const sourceFile = join(dir, 'a.txt')
-    await writeFile(sourceFile, 'hello')
-
-    const plan = planExport({
-      sessions: [{ packPath: `sessions/${sessionId}/session.v4.jsonl.zstd`, sizeBytes: bytes.length }],
-      workspaces: [{ key: 'ws-1', files: [{ relPath: 'a.txt', size: 5 }] }],
-      includeFiles: true,
-    })
-    const manifest = buildManifest({
-      platform: 'win32',
-      dshVersion: 'cli',
-      mode: 'sessions+workspaces',
-      sessions: [
-        {
-          id: sessionId,
-          workspaceKey: 'ws-1',
-          cwd: 'F:\\Proj',
-          messageCount: 2,
-          sizeBytes: bytes.length,
-          path: `sessions/${sessionId}/session.v4.jsonl.zstd`,
-        },
-      ],
-      workspaces: [
-        {
-          key: 'ws-1',
-          title: 'Proj',
-          sourcePath: 'F:\\Proj',
-          sourcePlatform: 'win32',
-          fileCount: 1,
-          sizeBytes: 5,
-          root: 'workspaces/ws-1/files',
-        },
-      ],
-    })
-    const pack = join(dir, 'in.dshpack')
-    await buildPackToFile({
-      plan,
-      sourcePaths: {
-        [`sessions/${sessionId}/session.v4.jsonl.zstd`]: sourceSession,
-        'workspaces/ws-1/files/a.txt': sourceFile,
-      },
-      manifest,
-      outputPath: pack,
-    })
+    const { targetRoot, sessionId, pack } = await makeImportPack(dir)
 
     const home = await makeHome(dir, { workspaceRegistry: true })
     const result = runCli([
@@ -165,6 +170,69 @@ test('CLI import 写回会话并更新 workspace.json', async () => {
     const sessionsRoot = join(home, 'sessions')
     const dirs = await readdirRecursive(sessionsRoot)
     assert.ok(dirs.some((entry) => entry.endsWith('session.v4.jsonl.zstd')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('CLI import 按文件系统大小写规则匹配已有工作区', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cli-'))
+  try {
+    // 探测当前临时目录所在卷是否大小写不敏感（Windows / 默认 macOS APFS 为 true，Linux 为 false）。
+    const probe = join(dir, 'CaseProbe')
+    await mkdir(probe)
+    let caseInsensitive = process.platform === 'win32'
+    if (!caseInsensitive) {
+      try {
+        await readFile(join(dir, 'caseprobe'))
+      } catch (error) {
+        caseInsensitive = error?.code === 'EISDIR'
+      }
+    }
+    await rm(probe, { recursive: true, force: true })
+
+    const { targetRoot, sessionId, pack } = await makeImportPack(dir, 'session-cli-case')
+    const home = await makeHome(dir, { workspaceRegistry: true })
+    const registryPath = join(home, 'storages', 'workspace.json')
+    const registry = JSON.parse(await readFile(registryPath, 'utf8'))
+    const existingPath =
+      process.platform === 'win32'
+        ? join(targetRoot, 'Proj').toLowerCase().replace(/\\/g, '/') + '/'
+        : join(targetRoot, 'proj')
+    registry.global.workspaceIds.push('ws-existing')
+    registry.tables.workspaces['ws-existing'] = {
+      path: existingPath,
+      title: 'Proj',
+      sessionIds: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    await writeFile(registryPath, JSON.stringify(registry, null, 2))
+
+    const result = runCli([
+      'import',
+      '--home',
+      home,
+      '--pack',
+      pack,
+      '--target',
+      targetRoot,
+    ])
+    assert.equal(result.status, 0, result.stderr)
+
+    const updated = JSON.parse(await readFile(registryPath, 'utf8'))
+    if (caseInsensitive) {
+      assert.deepEqual(updated.global.workspaceIds, ['ws-existing'])
+      assert.equal(updated.tables.workspaces['ws-existing'].path, existingPath)
+      assert.ok(updated.tables.workspaces['ws-existing'].sessionIds.includes(sessionId))
+    } else {
+      assert.equal(updated.global.workspaceIds.length, 2)
+      assert.deepEqual(updated.tables.workspaces['ws-existing'].sessionIds, [])
+      const addedId = updated.global.workspaceIds.find((item) => item !== 'ws-existing')
+      assert.ok(addedId)
+      assert.equal(updated.tables.workspaces[addedId].path, join(targetRoot, 'Proj'))
+      assert.ok(updated.tables.workspaces[addedId].sessionIds.includes(sessionId))
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -289,6 +357,129 @@ test('CLI repair 修复已导入会话的失效绝对路径', async () => {
     assert.equal(decoded.find((event) => event.type === 'tool/result').data.meta.cwd, cwd)
     assert.equal(decoded.find((event) => event.type === 'permission/preset').data.preset, 'workspace-write')
     assert.equal(decoded.find((event) => event.type === 'sandbox/mode').data.mode, 'workspace-write')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function markSqliteSession(home, id) {
+  const segments = join(home, 'sessions', '.segments')
+  await mkdir(segments, { recursive: true })
+  const name = createHash('sha256').update(id).digest('hex')
+  await writeFile(
+    join(segments, `${name}.json`),
+    JSON.stringify({ id, database: join(segments, 'sessions.sqlite') }),
+  )
+}
+
+test('CLI export/repair 识别 SQLite 路由会话：跳过残留旧 JSONL、strict 拒绝并提示', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cli-'))
+  try {
+    const home = await makeHome(dir, { sessions: [{ id: 'session-sqlite', cwd: '/p' }] })
+    await markSqliteSession(home, 'session-sqlite')
+    const message =
+      '检测到 1 个 SQLite 存储会话（sessions/.segments）；当前版本仅支持导出默认 JSONL 存储的对话'
+
+    const onlySqlite = runCli([
+      'export',
+      '--home',
+      home,
+      '--out',
+      join(dir, 'only-sqlite.dshpack'),
+    ])
+    assert.notEqual(onlySqlite.status, 0)
+    assert.ok(onlySqlite.stderr.includes(message))
+
+    // 残留旧 JSONL：repair 也跳过，不产生备份
+    const repaired = runCli(['repair', '--home', home])
+    assert.equal(repaired.status, 0, repaired.stderr)
+    assert.match(repaired.stdout, /跳过 1 个 SQLite 存储会话（sessions\/\.segments）/)
+    const sessionDir = join(home, 'sessions', '--p--', 'session-sqlite')
+    const files = await readdir(sessionDir)
+    assert.ok(!files.some((name) => name.includes('.bak-')))
+
+    // 混入普通 JSONL 会话：默认导出其余会话并明确提示跳过
+    const session2Dir = join(home, 'sessions', '--q--', 'session-jsonl')
+    await mkdir(session2Dir, { recursive: true })
+    await writeFile(
+      join(session2Dir, 'session.v4.jsonl.zstd'),
+      sessionBytes('session-jsonl', '/q'),
+    )
+    const mixed = runCli([
+      'export',
+      '--home',
+      home,
+      '--out',
+      join(dir, 'mixed.dshpack'),
+    ])
+    assert.equal(mixed.status, 0, mixed.stderr)
+    assert.match(mixed.stdout, /已跳过 1 个 SQLite 存储会话/)
+    const { entries } = readZip(await readFile(join(dir, 'mixed.dshpack')))
+    const names = entries.map((entry) => entry.name)
+    assert.ok(names.includes('sessions/session-jsonl/session.v4.jsonl.zstd'))
+    assert.ok(!names.includes('sessions/session-sqlite/session.v4.jsonl.zstd'))
+
+    const strict = runCli([
+      'export',
+      '--home',
+      home,
+      '--out',
+      join(dir, 'strict.dshpack'),
+      '--strict',
+    ])
+    assert.notEqual(strict.status, 0)
+    assert.ok(strict.stderr.includes(message))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('CLI import 对 SQLite 托管会话默认跳过不写孤儿文件，--overwrite 写盘前拒绝', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cli-'))
+  try {
+    const { targetRoot, sessionId, pack } = await makeImportPack(dir, 'session-cli-sqlite')
+    const home = await makeHome(dir)
+    await markSqliteSession(home, sessionId)
+
+    const skipped = runCli(['import', '--home', home, '--pack', pack, '--target', targetRoot])
+    assert.equal(skipped.status, 0, skipped.stderr)
+    assert.match(skipped.stdout, /已导入 0 个对话、跳过 1 个已存在/)
+    const afterSkip = await readdirRecursive(join(home, 'sessions'))
+    assert.ok(!afterSkip.some((entry) => entry.endsWith('session.v4.jsonl.zstd')))
+
+    const overwritten = runCli([
+      'import',
+      '--home',
+      home,
+      '--pack',
+      pack,
+      '--target',
+      targetRoot,
+      '--overwrite',
+    ])
+    assert.notEqual(overwritten.status, 0)
+    assert.match(
+      overwritten.stderr,
+      /对话 session-cli-sqlite 当前由 SQLite 存储托管，不支持文件级覆盖；请改用「跳过」策略。/,
+    )
+    const afterOverwrite = await readdirRecursive(join(home, 'sessions'))
+    assert.ok(!afterOverwrite.some((entry) => entry.endsWith('session.v4.jsonl.zstd')))
+
+    // 全新会话仍可正常写入 JSONL
+    const fresh = await makeImportPack(dir, 'session-cli-fresh')
+    const imported = runCli([
+      'import',
+      '--home',
+      home,
+      '--pack',
+      fresh.pack,
+      '--target',
+      fresh.targetRoot,
+    ])
+    assert.equal(imported.status, 0, imported.stderr)
+    assert.match(imported.stdout, /已导入 1 个对话/)
+    const afterFresh = await readdirRecursive(join(home, 'sessions'))
+    assert.ok(afterFresh.some((entry) => entry.includes('session-cli-fresh') && entry.endsWith('session.v4.jsonl.zstd')))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

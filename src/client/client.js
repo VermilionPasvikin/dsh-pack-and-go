@@ -35,6 +35,132 @@ window.__ModuleLoader__.load({
       success: 'var(--dsw-alias-state-success-primary)',
     }
 
+    const STAGE_LABELS = {
+      scan: '扫描',
+      preflight: '预检',
+      'pack-sessions': '打包对话',
+      'pack-workspaces': '打包工作区',
+      verify: '校验',
+      'restore-sessions': '恢复对话',
+      'restore-attachments': '恢复附件',
+      'restore-workspaces': '恢复工作区',
+      register: '登记工作区',
+      done: '完成',
+    }
+
+    /** 进度条 + 取消按钮（ADR-0021 / SPEC FR-5）；置于 factory 作用域，避免在组件 return 之后初始化常量导致 TDZ。 */
+    function taskProgressView(task, t, cancelTask) {
+      const total = Number(task.total ?? 0)
+      const done = Number(task.done ?? 0)
+      const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
+      const label = STAGE_LABELS[task.stage] ?? task.stage
+      return h(
+        'div',
+        {
+          style: {
+            marginTop: 10,
+            padding: '10px 12px',
+            border: `1px solid ${THEME.border}`,
+            borderRadius: 8,
+            fontSize: 12,
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h(
+            'span',
+            { style: { fontWeight: 600, color: THEME.text } },
+            `${t.taskRunning}：${label}`,
+          ),
+          total > 0
+            ? h('span', { style: { color: THEME.textMuted } }, `${done}/${total}`)
+            : null,
+          h('span', { style: { flex: 1 } }),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: cancelTask,
+              style: {
+                padding: '2px 8px',
+                borderRadius: 6,
+                border: `1px solid ${THEME.border}`,
+                background: 'transparent',
+                color: THEME.error,
+                cursor: 'pointer',
+                fontSize: 11,
+              },
+            },
+            t.taskCancel,
+          ),
+        ),
+        h(
+          'div',
+          {
+            style: {
+              marginTop: 6,
+              height: 6,
+              borderRadius: 3,
+              background: THEME.border,
+              overflow: 'hidden',
+            },
+          },
+          h('div', {
+            style: {
+              width: `${percent}%`,
+              height: '100%',
+              background: THEME.accent ?? '#4f7cff',
+              transition: 'width 200ms ease',
+            },
+          }),
+        ),
+        task.message
+          ? h(
+              'div',
+              {
+                style: {
+                  marginTop: 6,
+                  color: THEME.textMuted,
+                  wordBreak: 'break-all',
+                },
+              },
+              String(task.message),
+            )
+          : null,
+      )
+    }
+
+    function isExportableSession(sessionId, nonExportableIds) {
+      return (
+        !nonExportableIds ||
+        typeof nonExportableIds.has !== 'function' ||
+        !nonExportableIds.has(sessionId)
+      )
+    }
+
+    function toggleSessionSelection(selected, sessionId, nonExportableIds) {
+      const next = new Set(selected)
+      if (!isExportableSession(sessionId, nonExportableIds)) return next
+      if (next.has(sessionId)) next.delete(sessionId)
+      else next.add(sessionId)
+      return next
+    }
+
+    function toggleGroupSelection(selected, sessions, nonExportableIds) {
+      const next = new Set(selected)
+      const exportable = sessions.filter((session) =>
+        isExportableSession(session.sessionId, nonExportableIds),
+      )
+      const allSelected =
+        exportable.length > 0 && exportable.every((session) => next.has(session.sessionId))
+      for (const session of exportable) {
+        if (allSelected) next.delete(session.sessionId)
+        else next.add(session.sessionId)
+      }
+      return next
+    }
+
     const TEXTS = {
       zh: {
         title: '对话与工作区迁移',
@@ -76,6 +202,8 @@ window.__ModuleLoader__.load({
         conflictWorkspaceLine: (name) => `工作区「${name}」：路径已存在，将复用/合并`,
         conflictMigrateKind: '覆盖将迁移到新目录',
         conflictInPlaceKind: '覆盖原地恢复',
+        conflictSqliteKind: '不可覆盖（SQLite 存储）',
+        sqliteUnsupported: '（SQLite 存储，暂不支持导出）',
         conflictMore: (n) => `…等 ${n} 项`,
         conflictModeLabel: '冲突处理',
         conflictSkipShort: '跳过',
@@ -170,6 +298,8 @@ window.__ModuleLoader__.load({
           `Workspace "${name}": path exists, will be reused/merged`,
         conflictMigrateKind: 'overwrite will migrate to the new folder',
         conflictInPlaceKind: 'overwrite in place',
+        conflictSqliteKind: 'cannot overwrite (SQLite storage)',
+        sqliteUnsupported: '(SQLite storage, export unsupported)',
         conflictMore: (n) => `…and ${n} more`,
         conflictModeLabel: 'Conflict policy',
         conflictSkipShort: 'skip',
@@ -455,6 +585,7 @@ window.__ModuleLoader__.load({
       const [groups, setGroups] = useState([])
       const [rawItems, setRawItems] = useState([])
       const [selected, setSelected] = useState(() => new Set())
+      const [nonExportableIds, setNonExportableIds] = useState(() => new Set())
       const [exportMode, setExportMode] = useState('sessions')
       const [workspaceOnlySelection, setWorkspaceOnlySelection] = useState(() => new Set())
       const [targetPath, setTargetPath] = useState('')
@@ -555,6 +686,7 @@ window.__ModuleLoader__.load({
               listItems.find((item) => typeof item?.sessionId === 'string')?.sessionId ??
               items.flatMap((workspace) => workspace.sessionIds ?? [])[0]
             let titleInfo = null
+            let nonExportable = new Set()
             try {
               const execResult = await runAction('list', {})
               if (!execResult.unsupported && execResult.result?.kind === 'success') {
@@ -576,6 +708,9 @@ window.__ModuleLoader__.load({
                 }
               }
               if ((titleInfo.sizes?.size ?? 0) > 0) setSizeById(titleInfo.sizes)
+              if (titleInfo.nonExportableIds instanceof Set) {
+                nonExportable = titleInfo.nonExportableIds
+              }
               for (const [id, title] of titleInfo.titles ?? []) {
                 if (!titles.has(id) && typeof title === 'string' && title.length > 0) {
                   titles.set(id, title)
@@ -584,6 +719,7 @@ window.__ModuleLoader__.load({
             }
 
             setRawItems(items)
+            setNonExportableIds(nonExportable)
             setGroups(
               groupFromWorkspaces(items, listItems, titles, localeId, t, archivedIds, showArchived),
             )
@@ -633,7 +769,14 @@ window.__ModuleLoader__.load({
               sizes.set(session.id, session.sizeBytes)
             }
           }
-          return { titles, meta: data.meta ?? null, sizes }
+          return {
+            titles,
+            meta: data.meta ?? null,
+            sizes,
+            nonExportableIds: new Set(
+              Array.isArray(data.nonExportableIds) ? data.nonExportableIds : [],
+            ),
+          }
         } catch {
           return { titles: new Map(), meta: null, sizes: new Map() }
         }
@@ -721,24 +864,15 @@ window.__ModuleLoader__.load({
       }, [selected, includeFiles, groups, agentId, fullMode, extraExclude])
 
       function toggleSession(sessionId) {
-        setSelected((previous) => {
-          const next = new Set(previous)
-          if (next.has(sessionId)) next.delete(sessionId)
-          else next.add(sessionId)
-          return next
-        })
+        setSelected((previous) =>
+          toggleSessionSelection(previous, sessionId, nonExportableIds),
+        )
       }
 
       function toggleGroup(group) {
-        setSelected((previous) => {
-          const next = new Set(previous)
-          const allSelected = group.sessions.every((session) => next.has(session.sessionId))
-          for (const session of group.sessions) {
-            if (allSelected) next.delete(session.sessionId)
-            else next.add(session.sessionId)
-          }
-          return next
-        })
+        setSelected((previous) =>
+          toggleGroupSelection(previous, group.sessions, nonExportableIds),
+        )
       }
 
       /**
@@ -781,7 +915,14 @@ window.__ModuleLoader__.load({
         }
         for (const workspace of data.workspaces ?? []) collect(workspace.sessions)
         collect(data.ungrouped)
-        return { titles, sizes, meta: data.meta ?? null }
+        return {
+          titles,
+          sizes,
+          meta: data.meta ?? null,
+          nonExportableIds: new Set(
+            Array.isArray(data.nonExportableIds) ? data.nonExportableIds : [],
+          ),
+        }
       }
 
       /**
@@ -1358,7 +1499,7 @@ window.__ModuleLoader__.load({
           ),
           tabBar(),
           tab === 'export' ? exportView() : importView(),
-          task ? taskProgressView() : null,
+          task ? taskProgressView(task, t, cancelTask) : null,
           message
             ? h('div', { style: { marginTop: 10, fontSize: 13, color: THEME.success } }, message)
             : null,
@@ -1367,102 +1508,6 @@ window.__ModuleLoader__.load({
             : null,
         ),
       )
-
-      const STAGE_LABELS = {
-        scan: '扫描',
-        preflight: '预检',
-        'pack-sessions': '打包对话',
-        'pack-workspaces': '打包工作区',
-        verify: '校验',
-        'restore-sessions': '恢复对话',
-        'restore-attachments': '恢复附件',
-        'restore-workspaces': '恢复工作区',
-        register: '登记工作区',
-        done: '完成',
-      }
-
-      /** 进度条 + 取消按钮（ADR-0021 / SPEC FR-5）。 */
-      function taskProgressView() {
-        const total = Number(task.total ?? 0)
-        const done = Number(task.done ?? 0)
-        const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
-        const label = STAGE_LABELS[task.stage] ?? task.stage
-        return h(
-          'div',
-          {
-            style: {
-              marginTop: 10,
-              padding: '10px 12px',
-              border: `1px solid ${THEME.border}`,
-              borderRadius: 8,
-              fontSize: 12,
-            },
-          },
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-            h(
-              'span',
-              { style: { fontWeight: 600, color: THEME.text } },
-              `${t.taskRunning}：${label}`,
-            ),
-            total > 0
-              ? h('span', { style: { color: THEME.textMuted } }, `${done}/${total}`)
-              : null,
-            h('span', { style: { flex: 1 } }),
-            h(
-              'button',
-              {
-                type: 'button',
-                onClick: cancelTask,
-                style: {
-                  padding: '2px 8px',
-                  borderRadius: 6,
-                  border: `1px solid ${THEME.border}`,
-                  background: 'transparent',
-                  color: THEME.error,
-                  cursor: 'pointer',
-                  fontSize: 11,
-                },
-              },
-              t.taskCancel,
-            ),
-          ),
-          h(
-            'div',
-            {
-              style: {
-                marginTop: 6,
-                height: 6,
-                borderRadius: 3,
-                background: THEME.border,
-                overflow: 'hidden',
-              },
-            },
-            h('div', {
-              style: {
-                width: `${percent}%`,
-                height: '100%',
-                background: THEME.accent ?? '#4f7cff',
-                transition: 'width 200ms ease',
-              },
-            }),
-          ),
-          task.message
-            ? h(
-                'div',
-                {
-                  style: {
-                    marginTop: 6,
-                    color: THEME.textMuted,
-                    wordBreak: 'break-all',
-                  },
-                },
-                String(task.message),
-              )
-            : null,
-        )
-      }
 
       function tabBar() {
         return h(
@@ -1959,7 +2004,9 @@ window.__ModuleLoader__.load({
                           item.title ?? item.id,
                           item.kind === 'migrate-overwrite'
                             ? t.conflictMigrateKind
-                            : t.conflictInPlaceKind,
+                            : item.kind === 'sqlite-storage'
+                              ? t.conflictSqliteKind
+                              : t.conflictInPlaceKind,
                         ),
                       ),
                     ),
@@ -2149,10 +2196,13 @@ window.__ModuleLoader__.load({
       }
 
       function renderGroup(group) {
+        const exportable = group.sessions.filter(
+          (session) => !nonExportableIds.has(session.sessionId),
+        )
         const allSelected =
-          group.sessions.length > 0 &&
-          group.sessions.every((session) => selected.has(session.sessionId))
-        const someSelected = group.sessions.some((session) => selected.has(session.sessionId))
+          exportable.length > 0 &&
+          exportable.every((session) => selected.has(session.sessionId))
+        const someSelected = exportable.some((session) => selected.has(session.sessionId))
         return h(
           'div',
           {
@@ -2175,6 +2225,7 @@ window.__ModuleLoader__.load({
             h('input', {
               type: 'checkbox',
               checked: allSelected,
+              disabled: exportable.length === 0,
               ref: (node) => {
                 if (node) node.indeterminate = someSelected && !allSelected
               },
@@ -2190,8 +2241,9 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { padding: '0 12px 6px 34px' } },
-            group.sessions.map((session) =>
-              h(
+            group.sessions.map((session) => {
+              const nonExportable = nonExportableIds.has(session.sessionId)
+              return h(
                 'label',
                 {
                   key: session.sessionId,
@@ -2200,18 +2252,33 @@ window.__ModuleLoader__.load({
                     alignItems: 'center',
                     gap: 6,
                     padding: '2px 0',
-                    cursor: 'pointer',
+                    cursor: nonExportable ? 'not-allowed' : 'pointer',
                     fontSize: 12,
+                    opacity: nonExportable ? 0.55 : 1,
                   },
                 },
                 h('input', {
                   type: 'checkbox',
-                  checked: selected.has(session.sessionId),
+                  checked: nonExportable ? false : selected.has(session.sessionId),
+                  disabled: nonExportable,
                   onChange: () => toggleSession(session.sessionId),
                 }),
                 h('span', null, session.title),
-              ),
-            ),
+                nonExportable
+                  ? h(
+                      'span',
+                      {
+                        style: {
+                          color: THEME.textMuted,
+                          fontSize: 11,
+                          opacity: 0.75,
+                        },
+                      },
+                      t.sqliteUnsupported,
+                    )
+                  : null,
+              )
+            }),
           ),
         )
       }
@@ -2389,7 +2456,17 @@ window.__ModuleLoader__.load({
         )
       },
       // 仅用于 e2e 渲染测试：暴露纯函数，不影响生产行为
-      _test: { groupFromWorkspaces, titleOf, normalizePath, ISSUES_URL },
+      _test: {
+        groupFromWorkspaces,
+        titleOf,
+        normalizePath,
+        ISSUES_URL,
+        STAGE_LABELS,
+        taskProgressView,
+        isExportableSession,
+        toggleSessionSelection,
+        toggleGroupSelection,
+      },
     }
   },
 })

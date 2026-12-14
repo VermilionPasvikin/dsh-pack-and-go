@@ -207,7 +207,10 @@ export async function importSessionsToDisk(input) {
     // workingDirectory 投影会在 isAbsolute 校验处拒绝它；它属于运行时状态，
     // 不是历史消息文本，必须随 cwd 一起迁移（ADR-0017）。
     let cwdEventsRewritten = 0
-    if (session.targetCwd !== undefined && manifest.source.platform !== targetPlatform) {
+    if (
+      session.targetCwd !== undefined &&
+      (manifest.source.platform !== targetPlatform || source.cwd !== session.targetCwd)
+    ) {
       const result = rewriteSessionWorkingDirectories(finalData, {
         fromCwd: source.cwd,
         toCwd: session.targetCwd,
@@ -326,6 +329,7 @@ export async function importSessionsToDisk(input) {
  *   reserved?: readonly string[],
  *   policy?: { session?: string, workspace?: string },
  *   existingSessionIds?: readonly string[],
+ *   nonJsonlSessionIds?: Iterable<string>,
  *   existingCwdById?: Map<string, string>,
  *   backupRoot?: string,
  *   now?: Date
@@ -347,6 +351,7 @@ export async function applyImport(input) {
     platform = process.platform,
     registeredPathKeys = [],
     existingSessionIds = [],
+    nonJsonlSessionIds = [],
     existingCwdById = new Map(),
     reserved = [],
     backupRoot,
@@ -398,16 +403,30 @@ export async function applyImport(input) {
     pathMap.byKey[target.workspaceKey] = target.path
   }
 
-  // ② 预检：覆盖策略下「目标没有该会话登记」必须在写盘前失败（P1-1）。
+  const nonJsonlIds = new Set(nonJsonlSessionIds)
+  const mergedExistingSessionIds = [...new Set([...existingSessionIds, ...nonJsonlIds])]
+
+  // ② 预检：覆盖策略下「SQLite 托管不能文件级覆盖」与「目标没有该会话登记」
+  // 都必须在写盘前失败（P1-1）。SQLite 会话即使磁盘存在旧 JSONL 残影也不可覆盖。
   if ((input.policy?.session ?? 'skip') === 'overwrite') {
     const sessionPlan = planImport({
       manifest,
       pathMap,
-      existingSessionIds,
+      existingSessionIds: mergedExistingSessionIds,
       existingWorkspacePaths: registeredPathKeys,
       existingCwdById,
       policy: input.policy,
     })
+    const sqliteOverwrites = sessionPlan.sessions.filter(
+      (session) => session.action === 'overwrite' && nonJsonlIds.has(session.id),
+    )
+    if (sqliteOverwrites.length > 0) {
+      const ids = sqliteOverwrites.map((session) => session.id)
+      throw importError(
+        `对话 ${ids.join('、')} 当前由 SQLite 存储托管，不支持文件级覆盖；请改用「跳过」策略。`,
+        { reason: 'sqlite-overwrite', ids },
+      )
+    }
     const unknown = sessionPlan.sessions.filter(
       (session) => session.action === 'overwrite' && !existingCwdById.has(session.id),
     )
@@ -430,7 +449,7 @@ export async function applyImport(input) {
     sessionRoot,
     pathMap,
     targetPlatform: platform,
-    existingSessionIds,
+    existingSessionIds: mergedExistingSessionIds,
     existingWorkspacePaths: registeredPathKeys,
     existingCwdById,
     policy: input.policy,

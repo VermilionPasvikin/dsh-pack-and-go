@@ -94,3 +94,19 @@
 - `node --test tests/unit/catalog.test.mjs` 通过；全量回归见 devlog 181/182。
 
 **状态**：标题兜底事件兼容修复完成。
+
+## 181 · 2026-12-14 · 适配 DSH 0.3.0 会话契约与 SQLite 边界
+
+**背景**：DSH 0.3.0-rc.1 将工作目录事件改为 `workspace-root/change {cwd, host?}`、新增 `origin='side'/'rewind'`、提供可选 SQLite 会话存储；同时修复巡检发现的 CLI 工作区路径大小写比较与客户端进度条 TDZ 缺陷。
+
+**变更**
+- 工作目录：`src/core/session-rewrite.js` 同时改写 `working-directory/change` 与 `workspace-root/change`，剥离新事件远端 `data.host`；`repair` 保留 host；`src/core/import-pack.js` 在跨平台或 cwd 重定位时触发改写。
+- 谱系：`src/host/commands.js` 导出 fork 链连带 `side`/`subagent`，不自动拉 `rewind` 旧父（显式勾选仍导出）；`src/host/rebuild.js` 保留源 `isSeeded`/`delegationDepth`/`origin`/`agentPreset`/`parentSession`。
+- SQLite 边界：新增 `src/core/sqlite-routing.js`；Host/CLI 导出对 SQLite 托管会话全量报错、混选跳过（`--strict` 中止）；`listCatalog` 返回 `nonExportableIds`；导入 `skip` 不写孤儿、`overwrite` 写盘前拒绝；新会话仍写 JSONL；客户端置灰/禁用并标注，导入冲突显示「不可覆盖（SQLite 存储）」。
+- 既有缺陷：`src/cli/index.js` 工作区路径 canonical 比较（Windows 忽略大小写）；`src/client/client.js` 将 `STAGE_LABELS`/`taskProgressView` 移入 factory 作用域，修复进度条 TDZ。
+- 测试：补充 `session-rewrite`/`commands`/`rebuild`/`import-pack`/`cli`/`client-render` 用例。
+
+**验证**
+- 宿主 Node 24.22.3 全量测试 329 / 319 pass / 0 fail / 10 skipped；网络 compat 25/25；CDP 导出/导入流程无控制台异常；D4 探针 LIST/REBUILD/EXPORT/IMPORT/CMD/FOLLOW 通过（详见 `docs/compat/reports/fix-0.3.0-rc.1.md`）。
+
+**状态**：DSH 0.3.0 运行时契约适配与缺陷修复完成；引擎/CI/文档收尾见 devlog 182。

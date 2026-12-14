@@ -4,11 +4,14 @@ import assert from 'node:assert/strict'
 import { rebuildSessionViaService } from '../../src/host/rebuild.js'
 import { ERROR_CODES, MoverError } from '../../src/core/errors.js'
 
-function makeServices(events = []) {
+function makeServices(events = [], sourceHeader) {
   const captured = { createdHeader: undefined, appended: undefined }
   return {
     captured,
     sessionPersistence: {
+      ...(sourceHeader !== undefined
+        ? { stat: async () => (sourceHeader === null ? { header: undefined } : { header: sourceHeader }) }
+        : {}),
       open: async (id, access) => ({
         read: async () => ({ events }),
         close: async () => {},
@@ -93,4 +96,55 @@ test('读取失败会传播错误', async () => {
       }),
     /not found/,
   )
+})
+
+test('重建保留源 header 的 origin side/rewind/subagent 等谱系字段', async () => {
+  for (const origin of ['side', 'rewind', 'subagent']) {
+    const sourceHeader = {
+      version: 4,
+      id: 'session-old',
+      createdAt: 1,
+      isSeeded: true,
+      delegationDepth: 2,
+      origin,
+      agentPreset: 'plan',
+      parentSession: 'session-parent',
+    }
+    const { sessionPersistence, captured } = makeServices([], sourceHeader)
+    await rebuildSessionViaService({
+      sessionPersistence,
+      sourceId: 'session-old',
+      newCwd: '/new/proj',
+    })
+    assert.equal(captured.createdHeader.origin, origin)
+    assert.equal(captured.createdHeader.isSeeded, true)
+    assert.equal(captured.createdHeader.delegationDepth, 2)
+    assert.equal(captured.createdHeader.agentPreset, 'plan')
+    assert.equal(captured.createdHeader.parentSession, 'session-parent')
+    assert.equal(captured.createdHeader.cwd, '/new/proj')
+  }
+})
+
+test('重建时 input.parentSession 优先于源 header.parentSession', async () => {
+  const { sessionPersistence, captured } = makeServices([], {
+    id: 'session-old',
+    parentSession: 'source-parent',
+    origin: 'side',
+  })
+  await rebuildSessionViaService({
+    sessionPersistence,
+    sourceId: 'session-old',
+    parentSession: 'mapped-parent',
+  })
+  assert.equal(captured.createdHeader.parentSession, 'mapped-parent')
+  assert.equal(captured.createdHeader.origin, 'side')
+})
+
+test('stat 返回 undefined 时安全回落默认 header（向后兼容）', async () => {
+  const { sessionPersistence, captured } = makeServices([], null)
+  await rebuildSessionViaService({ sessionPersistence, sourceId: 'session-old' })
+  assert.equal(captured.createdHeader.isSeeded, false)
+  assert.equal(captured.createdHeader.delegationDepth, 0)
+  assert.equal('origin' in captured.createdHeader, false)
+  assert.equal('parentSession' in captured.createdHeader, false)
 })

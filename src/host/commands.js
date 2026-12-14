@@ -37,6 +37,7 @@ import {
   restoreAttachments,
   safeDirName,
   scanFrames,
+  scanSqliteRoutedSessionIds,
   scanWorkspace,
 } from '../core/index.js'
 import { ERROR_CODES, MoverError } from '../core/errors.js'
@@ -394,7 +395,7 @@ export function parseMoverArgs(rawInput) {
  * @param {string} targetPath
  * @param {string[]} [sessionIds] 为空时导出全部
  * @param {boolean} [includeFiles] 是否把所属工作区文件一并打包
- * @param {{ includeFork?: boolean }} [options] 默认连带 fork 祖先与子代理会话
+ * @param {{ includeFork?: boolean, strict?: boolean }} [options] 默认连带 fork 祖先与子代理会话
  * @returns {Promise<{ kind: 'success'|'error', text: string }>}
  */
 export async function exportAllSessions(
@@ -419,14 +420,23 @@ export async function exportAllSessions(
       ...catalog.workspaces.flatMap((workspace) => workspace.sessions),
       ...catalog.ungrouped,
     ]
-    const sessions = allSessions.filter(
-      (session) =>
-        typeof session.locationPath === 'string' &&
-        (wanted.size === 0 || wanted.has(session.id)),
-    )
+    // SQLite 会话（locationPath 缺失）不可通过 JSONL 导出；显式统计，避免静默丢弃。
+    const sessions = []
+    const nonJsonlSkipped = new Set()
+    for (const session of allSessions) {
+      if (wanted.size > 0 && !wanted.has(session.id)) continue
+      if (typeof session.locationPath === 'string') sessions.push(session)
+      else nonJsonlSkipped.add(session.id)
+    }
+    const nonJsonlMessage = (count) =>
+      `所选 ${count} 个对话采用非 JSONL 存储（如 SQLite），当前版本仅支持导出默认 JSONL 存储的对话。`
 
     if (sessions.length === 0) {
+      if (nonJsonlSkipped.size > 0) return errorResult(nonJsonlMessage(nonJsonlSkipped.size))
       return errorResult('没有可导出的对话。')
+    }
+    if (nonJsonlSkipped.size > 0 && options.strict === true) {
+      return errorResult(nonJsonlMessage(nonJsonlSkipped.size))
     }
 
     progress.ensureActive()
@@ -447,26 +457,39 @@ export async function exportAllSessions(
       while (queue.length > 0) {
         const current = queue.pop()
         const parentId = current.parentSessionId
-        if (typeof parentId === 'string' && !selected.has(parentId)) {
+        // rewind 的 parentSession 指向已归档作废的旧会话（DSH 0.3.0，ADR-0024）：
+        // 自动拉取会让它在目标机复活成未归档对话；仅用户显式勾选时才导出。
+        if (
+          current.origin !== 'rewind' &&
+          typeof parentId === 'string' &&
+          !selected.has(parentId)
+        ) {
           const parent = byId.get(parentId)
-          if (parent && typeof parent.locationPath === 'string') {
-            selected.add(parentId)
-            sessions.push(parent)
-            queue.push(parent)
-            added += 1
+          if (parent && !selected.has(parentId)) {
+            if (typeof parent.locationPath === 'string') {
+              selected.add(parentId)
+              sessions.push(parent)
+              queue.push(parent)
+              added += 1
+            } else {
+              nonJsonlSkipped.add(parentId)
+            }
           }
         }
         for (const candidate of allSessions) {
           if (
             candidate.parentSessionId === current.id &&
-            candidate.origin === 'subagent' &&
-            !selected.has(candidate.id) &&
-            typeof candidate.locationPath === 'string'
+            (candidate.origin === 'subagent' || candidate.origin === 'side') &&
+            !selected.has(candidate.id)
           ) {
-            selected.add(candidate.id)
-            sessions.push(candidate)
-            queue.push(candidate)
-            added += 1
+            if (typeof candidate.locationPath === 'string') {
+              selected.add(candidate.id)
+              sessions.push(candidate)
+              queue.push(candidate)
+              added += 1
+            } else {
+              nonJsonlSkipped.add(candidate.id)
+            }
           }
         }
       }
@@ -474,6 +497,14 @@ export async function exportAllSessions(
         console.log('[dsh-pack-and-go] fork chain added', added, 'sessions')
       }
     }
+
+    if (nonJsonlSkipped.size > 0 && options.strict === true) {
+      return errorResult(nonJsonlMessage(nonJsonlSkipped.size))
+    }
+    const nonJsonlNote =
+      nonJsonlSkipped.size > 0
+        ? `；已跳过 ${nonJsonlSkipped.size} 个非 JSONL（SQLite）存储的对话`
+        : ''
 
     const planSessions = sessions.map((session) => ({
       packPath: `sessions/${session.id}/session.v4.jsonl.zstd`,
@@ -708,7 +739,7 @@ export async function exportAllSessions(
       kind: 'success',
       text: `已导出 ${sessions.length} 个对话${fileNote}到 ${resolvedTarget}（${written.bytes} 字节）${
         dereferencedLinks > 0 ? `；解引用 ${dereferencedLinks} 个符号链接` : ''
-      }${skippedLinks > 0 ? `；跳过 ${skippedLinks} 个符号链接` : ''}${skippedNote}${preflightNote}`,
+      }${skippedLinks > 0 ? `；跳过 ${skippedLinks} 个符号链接` : ''}${skippedNote}${nonJsonlNote}${preflightNote}`,
     }
   } catch (error) {
     if (error instanceof MoverError && error.code === ERROR_CODES.TASK_CANCELLED) throw error
@@ -806,11 +837,15 @@ export async function inspectPack(deps, packPath, targetRoot) {
     const platform = deps.platform ?? process.platform
 
     const existingCwdById = new Map()
+    const nonJsonlSessionIds = new Set()
     try {
       const snapshots = await deps.sessionPersistence.list()
       for (const snapshot of snapshots) {
         if (typeof snapshot.header.cwd === 'string') {
           existingCwdById.set(snapshot.header.id, snapshot.header.cwd)
+        }
+        if (typeof snapshot.location?.path !== 'string') {
+          nonJsonlSessionIds.add(snapshot.header.id)
         }
       }
     } catch {
@@ -853,19 +888,26 @@ export async function inspectPack(deps, packPath, targetRoot) {
     const sessionConflicts = []
     for (const session of manifest.sessions) {
       const currentCwd = existingCwdById.get(session.id)
-      if (currentCwd === undefined) continue
+      const sqliteManaged = nonJsonlSessionIds.has(session.id)
+      if (currentCwd === undefined && !sqliteManaged) continue
       const targetEntry =
         session.workspaceKey !== undefined ? targetsByKey.get(session.workspaceKey) : undefined
       const targetCwd = targetEntry?.path
       const migrate =
+        typeof currentCwd === 'string' &&
         typeof targetCwd === 'string' &&
         normalizePathKey(targetCwd) !== normalizePathKey(currentCwd)
       sessionConflicts.push({
         id: session.id,
         title: typeof session.title === 'string' ? session.title : null,
-        currentCwd,
+        currentCwd: currentCwd ?? null,
         targetCwd: targetCwd ?? null,
-        kind: migrate ? 'migrate-overwrite' : 'overwrite-in-place',
+        kind: sqliteManaged
+          ? 'sqlite-storage'
+          : migrate
+            ? 'migrate-overwrite'
+            : 'overwrite-in-place',
+        ...(sqliteManaged ? { overwriteSupported: false } : {}),
       })
     }
     // 工作区冲突直接来自 planImportTargets（与导入同源，P2-7）。
@@ -1027,6 +1069,7 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
     const sessionRoot = join(resolveDshHome(deps), 'sessions')
     let existingSessionIds = []
     const existingCwdById = new Map()
+    const nonJsonlSessionIds = new Set()
     try {
       const snapshots = await deps.sessionPersistence.list()
       for (const snapshot of snapshots) {
@@ -1034,12 +1077,19 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
         if (typeof snapshot.header.cwd === 'string') {
           existingCwdById.set(snapshot.header.id, snapshot.header.cwd)
         }
+        if (typeof snapshot.location?.path !== 'string') {
+          nonJsonlSessionIds.add(snapshot.header.id)
+        }
       }
     } catch {
       // 重复 id 等异常时退回文件扫描，避免把冲突写进磁盘
       const scanned = await scanExistingSessionIds(sessionRoot)
       existingSessionIds = [...scanned.keys()]
       for (const [id, cwd] of scanned) existingCwdById.set(id, cwd)
+      for (const id of await scanSqliteRoutedSessionIds(sessionRoot)) {
+        if (!existingSessionIds.includes(id)) existingSessionIds.push(id)
+        nonJsonlSessionIds.add(id)
+      }
     }
     // 规划 → 预检 → 写盘由 applyImport 统一完成（ADR-0019）；
     // 覆盖目标不存在的会话会在写盘前失败（P1-1）。
@@ -1050,6 +1100,7 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
       platform,
       registeredPathKeys: [...registeredPaths],
       existingSessionIds,
+      nonJsonlSessionIds,
       existingCwdById,
       policy: { session: sessionPolicy },
       // 覆盖/迁移覆盖前备份旧文件（迁移时旧目录移到该备份根下）。
@@ -1350,6 +1401,14 @@ export async function listCatalog(deps) {
         cwd: session.cwd,
         sizeBytes: session.sizeBytes,
       })),
+      // 仅增量可选字段：无 JSONL 位置（如 SQLite 托管）的会话不可导出。
+      nonExportableIds: [
+        ...new Set(
+          [...catalog.workspaces.flatMap((workspace) => workspace.sessions), ...catalog.ungrouped]
+            .filter((session) => typeof session.locationPath !== 'string')
+            .map((session) => session.id),
+        ),
+      ],
     }
     const count = payload.workspaces.reduce((sum, workspace) => sum + workspace.sessions.length, 0) + payload.ungrouped.length
     if (debugEnabled()) console.log('[dsh-pack-and-go] list', 'workspaces', payload.workspaces.length, 'sessions', count)

@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { access, copyFile, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { hostname } from 'node:os'
 import { parseArgs } from 'node:util'
 import zlib from 'node:zlib'
@@ -33,6 +33,7 @@ import {
   restoreAttachments,
   safeDirName,
   scanFrames,
+  scanSqliteRoutedSessionIds,
   resolveWorkspaceTitle,
 } from '../core/index.js'
 import { scanExistingSessionIds } from '../host/commands.js'
@@ -163,8 +164,29 @@ async function cmdExport(options) {
       ? options.sessions.split(',').map((id) => id.trim()).filter(Boolean)
       : [],
   )
-  const picked = sessions.filter((session) => wanted.size === 0 || wanted.has(session.id))
-  if (picked.length === 0) fail('没有可导出的对话')
+  // 显式排除已被 SQLite 接管的会话：即便磁盘残留迁移前的旧 JSONL 文件，
+  // 导出它也会得到过期残影，目标端 SQLite 记录还会遮蔽同 id 导入。
+  const sqliteIds = await scanSqliteRoutedSessionIds(join(options.home, 'sessions'))
+  const selectedSqliteIds = [...sqliteIds].filter(
+    (id) => wanted.size === 0 || wanted.has(id),
+  )
+  const picked = sessions.filter(
+    (session) =>
+      (wanted.size === 0 || wanted.has(session.id)) && !sqliteIds.has(session.id),
+  )
+  const sqliteMessage = (count) =>
+    `检测到 ${count} 个 SQLite 存储会话（sessions/.segments）；当前版本仅支持导出默认 JSONL 存储的对话`
+  if (picked.length === 0) {
+    if (selectedSqliteIds.length > 0) fail(sqliteMessage(selectedSqliteIds.length))
+    fail('没有可导出的对话')
+  }
+  if (selectedSqliteIds.length > 0 && options.strict === true) {
+    fail(sqliteMessage(selectedSqliteIds.length))
+  }
+  const sqliteNote =
+    selectedSqliteIds.length > 0
+      ? `（已跳过 ${selectedSqliteIds.length} 个 SQLite 存储会话）`
+      : ''
 
   const planSessions = picked.map((session) => ({
     packPath: `sessions/${session.id}/session.v4.jsonl.zstd`,
@@ -194,7 +216,28 @@ async function cmdExport(options) {
     manifest,
     outputPath: options.out,
   })
-  console.log(`已导出 ${picked.length} 个对话到 ${options.out}（${written.bytes} 字节）`)
+  console.log(`已导出 ${picked.length} 个对话到 ${options.out}（${written.bytes} 字节）${sqliteNote}`)
+}
+
+/**
+ * 计算工作区路径的规范比较键（对齐宿主 realpathNormalize）。
+ * - 先用 realpath 归一真实路径与符号链接，目录不存在时回落 resolve；
+ * - 统一斜杠并去尾斜杠；
+ * - 仅 Windows 按小写折叠；POSIX（Linux/macOS）尊重 realpath 返回的真实大小写。
+ * @param {unknown} rawPath
+ * @param {string} [platform]
+ * @returns {Promise<string | null>}
+ */
+async function canonicalWorkspaceKey(rawPath, platform = process.platform) {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) return null
+  let canonical
+  try {
+    canonical = await realpath(rawPath)
+  } catch {
+    canonical = resolve(rawPath)
+  }
+  const trimmed = canonical.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+  return platform === 'win32' ? trimmed.toLowerCase() : trimmed
 }
 
 /**
@@ -222,9 +265,18 @@ async function updateWorkspaceRegistry(home, manifest, pathMap, writtenSessions)
   const global = data.global ?? (data.global = {})
   const ids = Array.isArray(global.workspaceIds) ? global.workspaceIds : (global.workspaceIds = [])
 
+  const idByPathKey = new Map()
+  for (const key of Object.keys(tables)) {
+    const existingKey = await canonicalWorkspaceKey(tables[key]?.path)
+    if (existingKey !== null && !idByPathKey.has(existingKey)) {
+      idByPathKey.set(existingKey, key)
+    }
+  }
+
   for (const workspace of manifest.workspaces) {
     const targetPath = pathMap.byKey[workspace.key]
-    let id = Object.keys(tables).find((key) => tables[key].path === targetPath)
+    const targetPathKey = await canonicalWorkspaceKey(targetPath)
+    let id = targetPathKey === null ? undefined : idByPathKey.get(targetPathKey)
     if (!id) {
       // 与 Host 的 registerWorkspaces 规则一致（T13.5）。
       const resolved = resolveWorkspaceTitle({
@@ -243,6 +295,7 @@ async function updateWorkspaceRegistry(home, manifest, pathMap, writtenSessions)
         updatedAt: now,
       }
       ids.push(id)
+      if (targetPathKey !== null) idByPathKey.set(targetPathKey, id)
     }
     const imported = writtenSessions
       .filter((session) => {
@@ -275,6 +328,7 @@ async function cmdImport(options) {
 
   const sessionRoot = join(options.home, 'sessions')
   const existingCwdById = await scanExistingSessionIds(sessionRoot)
+  const nonJsonlSessionIds = await scanSqliteRoutedSessionIds(sessionRoot)
   // 与 host 共用同一导入流水线（ADR-0019）：四步判据 → 预检 → 原子写盘。
   const applied = await applyImport({
     buffer,
@@ -282,6 +336,7 @@ async function cmdImport(options) {
     targetRoot: options.target,
     platform: process.platform,
     existingSessionIds: [...existingCwdById.keys()],
+    nonJsonlSessionIds,
     existingCwdById,
     policy: { session: options.overwrite === true ? 'overwrite' : 'skip' },
     backupRoot: join(options.home, 'dsh-pack-and-go-backup'),
@@ -357,10 +412,12 @@ async function cmdRepair(options) {
   const sessionsRoot = join(options.home, 'sessions')
   const projects = await readdir(sessionsRoot, { withFileTypes: true }).catch(() => [])
   const wanted = typeof options.session === 'string' ? options.session.trim() : ''
+  const sqliteIds = await scanSqliteRoutedSessionIds(sessionsRoot)
   let scanned = 0
   let changedSessions = 0
   let repaired = 0
   let failed = 0
+  let skippedSqlite = 0
 
   for (const project of projects.filter((entry) => entry.isDirectory())) {
     const projectDir = join(sessionsRoot, project.name)
@@ -387,6 +444,10 @@ async function cmdRepair(options) {
       }
       const id = typeof header.id === 'string' ? header.id : dir.name
       if (wanted && !dir.name.includes(wanted) && id !== wanted) continue
+      if (sqliteIds.has(id)) {
+        skippedSqlite += 1
+        continue
+      }
       scanned += 1
       const cwd = typeof header.cwd === 'string' ? header.cwd : ''
       if (cwd.length === 0) continue
@@ -424,7 +485,7 @@ async function cmdRepair(options) {
   console.log(
     `完成：扫描 ${scanned} 个会话，修复 ${changedSessions} 个（${repaired} 处）${
       failed > 0 ? `，失败 ${failed} 个` : ''
-    }。`,
+    }${skippedSqlite > 0 ? `，跳过 ${skippedSqlite} 个 SQLite 存储会话（sessions/.segments）` : ''}。`,
   )
 }
 

@@ -105,6 +105,151 @@ test('export 生成可读包', async () => {
   }
 })
 
+async function makeSqliteDeps(dir, jsonl = [], sqlite = []) {
+  const entries = []
+  for (const spec of jsonl) {
+    const bytes = makeSessionBytes(spec.id, spec.cwd ?? '/p')
+    const file = join(dir, `${spec.id}.v4.jsonl.zstd`)
+    await writeFile(file, bytes)
+    entries.push({
+      header: { id: spec.id, cwd: spec.cwd ?? '/p', createdAt: 1 },
+      sizeBytes: bytes.length,
+      location: { kind: 'jsonl', path: file },
+      file,
+      bytes,
+    })
+  }
+  for (const spec of sqlite) {
+    entries.push({
+      header: { id: spec.id, cwd: spec.cwd ?? '/p', createdAt: 2 },
+      // 无 location.path：模拟 SQLite 等非 JSONL 持久化后端
+    })
+  }
+  const deps = {
+    workspaceRegistry: {
+      list: () => [{ id: 'w1', path: '/p', title: 'P', sessionIds: [...jsonl, ...sqlite].map((s) => s.id) }],
+      create: async (path, title) => ({ id: `id-${path}`, path, title }),
+    },
+    sessionPersistence: { list: async () => entries },
+    sessionQuery: undefined,
+    dshHome: join(dir, 'home'),
+    platform: 'linux',
+    dshVersion: 'test',
+  }
+  return { deps, entries }
+}
+
+test('非 JSONL（SQLite）会话：全部选中报错、混选默认跳过并提示、strict 中止', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cmd-'))
+  try {
+    const { deps } = await makeSqliteDeps(dir, [{ id: 's1' }], [{ id: 's2' }])
+    const message = '所选 1 个对话采用非 JSONL 存储（如 SQLite），当前版本仅支持导出默认 JSONL 存储的对话。'
+
+    const onlySqlite = await exportAllSessions(deps, join(dir, 'only-sqlite.dshpack'), ['s2'])
+    assert.equal(onlySqlite.kind, 'error')
+    assert.equal(onlySqlite.text, message)
+
+    const mixed = await exportAllSessions(deps, join(dir, 'mixed.dshpack'))
+    assert.equal(mixed.kind, 'success')
+    assert.match(mixed.text, /已导出 1 个对话/)
+    assert.ok(mixed.text.includes('；已跳过 1 个非 JSONL（SQLite）存储的对话'))
+    const names = readZip(await readFile(join(dir, 'mixed.dshpack'))).entries.map((e) => e.name)
+    assert.ok(names.includes('sessions/s1/session.v4.jsonl.zstd'))
+    assert.ok(!names.includes('sessions/s2/session.v4.jsonl.zstd'))
+
+    const strictOut = join(dir, 'strict.dshpack')
+    const strict = await exportAllSessions(deps, strictOut, [], false, { strict: true })
+    assert.equal(strict.kind, 'error')
+    assert.equal(strict.text, message)
+    assert.equal(existsSync(strictOut), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('listCatalog 标注 nonExportableIds；inspect 将 SQLite 冲突标为不可覆盖', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cmd-'))
+  try {
+    const { deps } = await makeSqliteDeps(dir, [{ id: 's1' }], [{ id: 's2' }])
+    const listed = JSON.parse((await listCatalog(deps)).text)
+    assert.deepEqual(listed.nonExportableIds, ['s2'])
+    assert.ok(listed.workspaces[0].sessions.some((s) => s.id === 's1'))
+
+    // 用仅 s1 的正常环境生成包，再在 s1 由 SQLite 托管的目标机检查冲突。
+    const out = join(dir, 's1.dshpack')
+    const exported = await exportAllSessions(deps, out, ['s1'])
+    assert.equal(exported.kind, 'success')
+    const target = await makeSqliteDeps(dir, [], [{ id: 's1' }])
+    const preview = JSON.parse((await inspectPack(target.deps, out)).text)
+    const conflict = preview.conflictDetails.sessions.find((item) => item.id === 's1')
+    assert.equal(conflict.kind, 'sqlite-storage')
+    assert.equal(conflict.overwriteSupported, false)
+    assert.equal(conflict.currentCwd, '/p')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('import：SQLite 托管会话默认跳过不写盘，overwrite 明确拒绝，新会话仍可写入', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cmd-'))
+  try {
+    const source = await makeSqliteDeps(dir, [{ id: 's1' }])
+    const out = join(dir, 's1.dshpack')
+    const exported = await exportAllSessions(source.deps, out, ['s1'])
+    assert.equal(exported.kind, 'success')
+
+    const target = await makeSqliteDeps(dir, [], [{ id: 's1' }])
+    const targetRoot = join(dir, 'target')
+    const sessionRoot = join(dir, 'home', 'sessions')
+
+    const skipped = await importPack(target.deps, out, targetRoot, {})
+    assert.equal(skipped.kind, 'success')
+    assert.match(skipped.text, /跳过 1 个已存在/)
+    assert.equal(existsSync(sessionRoot), false)
+
+    const overwritten = await importPack(target.deps, out, targetRoot, { sessionPolicy: 'overwrite' })
+    assert.equal(overwritten.kind, 'error')
+    assert.match(overwritten.text, /对话 s1 当前由 SQLite 存储托管，不支持文件级覆盖；请改用「跳过」策略。/)
+    assert.equal(existsSync(sessionRoot), false)
+
+    // 全新会话 s2：即使目标存在 SQLite 会话 s1，也照常写 JSONL。
+    const bytes2 = makeSessionBytes('s2', '/p')
+    const file2 = join(dir, 's2.v4.jsonl.zstd')
+    await writeFile(file2, bytes2)
+    const manifest2 = buildManifest({
+      platform: 'linux',
+      dshVersion: 'test',
+      mode: 'sessions',
+      sessions: [
+        {
+          id: 's2',
+          cwd: '/p',
+          messageCount: 0,
+          sizeBytes: bytes2.length,
+          path: 'sessions/s2/session.v4.jsonl.zstd',
+        },
+      ],
+    })
+    const pack2 = join(dir, 's2.dshpack')
+    await buildPackToFile({
+      plan: { items: [{ path: 'sessions/s2/session.v4.jsonl.zstd' }] },
+      sourcePaths: { 'sessions/s2/session.v4.jsonl.zstd': file2 },
+      manifest: manifest2,
+      outputPath: pack2,
+    })
+    const fresh = await importPack(target.deps, pack2, targetRoot, {})
+    assert.equal(fresh.kind, 'success')
+    assert.match(fresh.text, /已导入 1 个对话/)
+    assert.ok(
+      existsSync(join(sessionRoot, '--p--', 's2', 'session.v4.jsonl.zstd')),
+      '全新会话应写入 JSONL',
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+
 test('import 写回会话并保留可解析 header', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cmd-'))
   try {
@@ -451,6 +596,108 @@ test('导出默认连带 fork 子代理会话，--no-fork 只导出选中', asyn
     const names2 = readZip(await readFile(withoutFork)).entries.map((entry) => entry.name)
     assert.ok(names2.includes('sessions/s1/session.v4.jsonl.zstd'))
     assert.ok(!names2.includes('sessions/s2/session.v4.jsonl.zstd'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function makeLineageDeps(dir, specs) {
+  const entries = []
+  for (const spec of specs) {
+    const bytes = makeSessionBytes(spec.id, '/p')
+    const file = join(dir, `${spec.id}.v4.jsonl.zstd`)
+    await writeFile(file, bytes)
+    entries.push({
+      header: {
+        id: spec.id,
+        cwd: '/p',
+        createdAt: 1,
+        isSeeded: false,
+        delegationDepth: 0,
+        ...(spec.parentSession ? { parentSession: spec.parentSession } : {}),
+        ...(spec.origin ? { origin: spec.origin } : {}),
+      },
+      sizeBytes: bytes.length,
+      location: { kind: 'jsonl', path: file },
+    })
+  }
+  return {
+    workspaceRegistry: { list: () => [{ id: 'w1', path: '/p', title: 'P', sessionIds: [] }] },
+    sessionPersistence: { list: async () => entries },
+    sessionQuery: undefined,
+    dshHome: join(dir, 'home'),
+    platform: 'linux',
+    dshVersion: 'test',
+  }
+}
+
+test('导出主会话默认连带 side 侧栏会话，--no-fork 时只导出选中', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cmd-'))
+  try {
+    const deps = await makeLineageDeps(dir, [
+      { id: 'main' },
+      { id: 'side-1', parentSession: 'main', origin: 'side' },
+    ])
+    const withFork = join(dir, 'side-fork.dshpack')
+    const result = await exportAllSessions(deps, withFork, ['main'])
+    assert.equal(result.kind, 'success')
+    const names = readZip(await readFile(withFork)).entries.map((entry) => entry.name)
+    assert.ok(names.includes('sessions/main/session.v4.jsonl.zstd'))
+    assert.ok(names.includes('sessions/side-1/session.v4.jsonl.zstd'))
+
+    const withoutFork = join(dir, 'side-nofork.dshpack')
+    const result2 = await exportAllSessions(deps, withoutFork, ['main'], false, {
+      includeFork: false,
+    })
+    assert.equal(result2.kind, 'success')
+    const names2 = readZip(await readFile(withoutFork)).entries.map((entry) => entry.name)
+    assert.ok(names2.includes('sessions/main/session.v4.jsonl.zstd'))
+    assert.ok(!names2.includes('sessions/side-1/session.v4.jsonl.zstd'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('导出 rewind 会话不自动拉取已归档父会话，side 仍向上拉取父主会话', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cmd-'))
+  try {
+    const deps = await makeLineageDeps(dir, [
+      { id: 'main' },
+      { id: 'rewound', parentSession: 'main', origin: 'rewind' },
+      { id: 'side-1', parentSession: 'main', origin: 'side' },
+    ])
+    const rewoundOut = join(dir, 'rewind.dshpack')
+    const result = await exportAllSessions(deps, rewoundOut, ['rewound'])
+    assert.equal(result.kind, 'success')
+    const rewoundNames = readZip(await readFile(rewoundOut)).entries.map((entry) => entry.name)
+    assert.ok(rewoundNames.includes('sessions/rewound/session.v4.jsonl.zstd'))
+    assert.ok(!rewoundNames.includes('sessions/main/session.v4.jsonl.zstd'))
+
+    const sideOut = join(dir, 'side-up.dshpack')
+    const result2 = await exportAllSessions(deps, sideOut, ['side-1'])
+    assert.equal(result2.kind, 'success')
+    const sideNames = readZip(await readFile(sideOut)).entries.map((entry) => entry.name)
+    assert.ok(sideNames.includes('sessions/side-1/session.v4.jsonl.zstd'))
+    assert.ok(sideNames.includes('sessions/main/session.v4.jsonl.zstd'))
+    assert.ok(!sideNames.includes('sessions/rewound/session.v4.jsonl.zstd'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('导出 subagent 会话仍自动向上拉取父主会话', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cmd-'))
+  try {
+    const deps = await makeLineageDeps(dir, [
+      { id: 'main' },
+      { id: 'sub-1', parentSession: 'main', origin: 'subagent' },
+    ])
+    const out = join(dir, 'subagent-up.dshpack')
+    const result = await exportAllSessions(deps, out, ['sub-1'])
+    assert.equal(result.kind, 'success')
+    const names = readZip(await readFile(out)).entries.map((entry) => entry.name)
+    assert.ok(names.includes('sessions/sub-1/session.v4.jsonl.zstd'))
+    assert.ok(names.includes('sessions/main/session.v4.jsonl.zstd'))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
