@@ -49,6 +49,7 @@ const USAGE = `dsh-pack-and-go <命令> [选项]
   --out <文件>       export 的目标文件（必填）
   --pack <文件>      import 的迁移包（必填）
   --target <目录>    import 的目标目录（必填，不会回退默认目录）
+  --overwrite        import 时覆盖已存在的同 id 对话（默认跳过）
   --sessions <ids>   export 只导出指定会话（逗号分隔）
   --workspace <目录> export 只导出工作区（可重复）
   --strict           export 时任一工作区无法读取即中止

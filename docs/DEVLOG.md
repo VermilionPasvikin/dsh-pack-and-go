@@ -1588,3 +1588,20 @@ e2e 16 项 / 15 通过 / 0 失败 / 1 跳过（合计 281 / 272 / 0 / 9），与
 
 **状态**：文档修正完成，本次提交并推送；未改代码。
 
+
+## 172 · 2026-12-14 · 清理残留 backup.js、源码注释与 check 脚本遗漏
+
+**背景**：对照文档与源码排查漂移后，按用户确认先在独立提交中落地代码/脚本清理项（ADR-0023 遗留文件 + CLI USAGE + 注释/脚本小漂移）。
+
+**变更**
+- 删除 `src/core/backup.js` 与 `tests/unit/backup.test.mjs`（落实 ADR-0023 §3，原 `acf8dd7` 仅移出公共导出未删文件）。
+- `src/cli/index.js`：`USAGE` 补全已支持的 `--overwrite` 选项说明。
+- `src/core/path-map.js`：移除头部注释中已废弃的 `auto`/`original` 映射模式描述。
+- `src/client/client.js`：清理 `TEXTS.zh` / `TEXTS.en` 中零引用的历史文案键（`attachmentsTodo`、`placeOriginal`、`placeFolder`）。
+- `package.json`：`scripts.check` 补全 `src/core/zip-stream.js`、`src/cli/index.js`、`src/client/client.js`、`tests/unit/zip-stream.test.mjs`。
+
+**验证**
+- `npm run check`：通过（含新增 4 个文件）。
+- `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"`：**276 项 / 267 通过 / 0 失败 / 9 跳过**（较 281 减少已删除的 `backup.test.mjs` 5 项）。
+
+**状态**：代码与脚本清理完成；文档同步在下一独立提交中完成。
