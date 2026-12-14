@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.15.0'
+          node-version: '24.22.3'
       - name: 检出上游 DSH 契约变化
         id: check
         env:

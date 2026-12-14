@@ -2,12 +2,12 @@
 
 ## 当前状态（2026-12-14）
 
-- 生命周期：**功能冻结 · 持续维护阶段**（`dsh-pack-and-go@0.3.2`、SPEC v1.9、包格式 v2）。
+- 生命周期：**功能冻结 · 持续维护阶段**（`dsh-pack-and-go@0.3.2`、SPEC v1.10、包格式 v2）。
 - 已发布状态：npm `0.3.2` 已发布、`v0.3.2` tag 已推、dsh-market 已收录；开发期 M0–M14 全部完成（见 [archive/TASKS-M0-M14.md](archive/TASKS-M0-M14.md)）。
-- 宿主兼容基线：DSH `0.2.2-rc.5`（五类契约全部兼容，[报告](compat/reports/detect-0.2.2-rc.5.md)）；`engines.dsh`: `>=0.2.0 <0.3.0`。
+- 宿主兼容基线：DSH `0.3.0-rc.1`（五类契约全部兼容，[检出报告](compat/reports/detect-0.3.0-rc.1.md)、[修复记录](compat/reports/fix-0.3.0-rc.1.md)）；`engines.dsh`: `>=0.2.0 <0.4.0`，`engines.node`: `^24.22.3 || >=26.13.1`。
 - 下一步：无积压工单；DSH 宿主更新时按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行检出-修复-回归流程。
 - 未决项：origin 缺历史 tag `v0.2.2`（本地有，不影响当前发布）。
-- 最近变更：见 [DEVLOG.md](DEVLOG.md) 178。
+- 最近变更：见 [DEVLOG.md](DEVLOG.md) 182。
 
 ## 活文档地图（Active Docs）
 
@@ -17,10 +17,10 @@
 | 当前状态、基线版本与下一步 | [INDEX.md](INDEX.md)（本文件） | **唯一原地更新状态位** |
 | **DSH 宿主更新检出-修复-回归手册** | [**UPSTREAM-COMPAT.md**](UPSTREAM-COMPAT.md) | 增减宿主依赖时必同步 |
 | **发布与渠道同步手册（npm / dsh-market）** | [**RELEASE.md**](RELEASE.md) | 每次发版同步 |
-| 需求规格与 `.dshpack` v2 契约 | [SPEC.md](SPEC.md)（v1.9，已冻结） | 仅经 ADR + 升版修改 |
+| 需求规格与 `.dshpack` v2 契约 | [SPEC.md](SPEC.md)（v1.10，已冻结） | 仅经 ADR + 升版修改 |
 | 技术设计与模块接口（含导入/导出决策树） | [DESIGN.md](DESIGN.md) | 随实现同步 |
-| 架构决策记录（含顶部速查索引） | [DECISIONS.md](DECISIONS.md)（ADR-0001~0023） | 只追加，不删原文 |
-| 黑盒用例与跨平台 CI 矩阵 | [TEST-CASES.md](TEST-CASES.md)（v1.9） | 随回归用例补充 |
+| 架构决策记录（含顶部速查索引） | [DECISIONS.md](DECISIONS.md)（ADR-0001~0024） | 只追加，不删原文 |
+| 黑盒用例与跨平台 CI 矩阵 | [TEST-CASES.md](TEST-CASES.md)（v1.10） | 随回归用例补充 |
 | 维护期开发日志（175 起） | [DEVLOG.md](DEVLOG.md) | 只追加，编号递增 |
 | 维护期活跃工单池 | [TASKS.md](TASKS.md) | 仅登记跨会话专项 |
 | 项目简介与安装使用说明 | [../README.md](../README.md) | 随发版与公开用法同步 |

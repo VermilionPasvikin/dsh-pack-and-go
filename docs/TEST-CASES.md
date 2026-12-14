@@ -1,4 +1,4 @@
-# 黑盒验收用例（v1.9，2026-12-14）
+# 黑盒验收用例（v1.10，2026-12-14）
 
 > 目的：按 **导入/导出行为决策树**（`DESIGN.md` §3.1/§3.2）逐路径覆盖，供任意平台复用。
 > 执行方式定义：**单测** = `node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"`；**CDP** = `tests/e2e/cdp/` 脚本（无头 Chrome）；**集成** = 一次性 `DSH_HOME` 真实导入/导出；**用户人工确认** = 仅纯视觉判断（主题/语言观感）。
@@ -27,6 +27,9 @@
 | E-17 | 符号链接越界跳过（v1.8） | 工作区含指向工作区外的符号链接 | 不打包越界目标，记 `symlink-outside` 并报告 | 单测 | 条件（Windows 需链接权限） | ✅ `scan` 测试（DEVLOG 158） |
 | E-18 | 来源机器名（v1.9，ADR-0022） | 默认导出 / 传 `--no-machine-name` | 默认写入 `manifest.source.machineName`；关闭时省略，旧包预览显示「未知」 | 单测 + CLI | 全平台 | ✅ `commands` 测试（DEVLOG 163） |
 | E-19 | 导出进度与取消（v1.9，ADR-0021） | 通过 `task.start` 发起导出并 `task.poll` / `task.cancel` | 按阶段递进返回进度帧；取消抛 `E_TASK_CANCELLED` 且清理暂存，可直接重试 | 单测 | 全平台 | ✅ `task-registry`/`exec-route`/`commands` 测试（DEVLOG 161） |
+| E-20 | SQLite 会话导出边界（v1.10，ADR-0024） | 导出全 SQLite / 混选 SQLite+JSONL / `--strict` | 全 SQLite 报错提示仅支持 JSONL；混选默认导出 JSONL 并提示「已跳过 N 个非 JSONL（SQLite）存储的对话」；`--strict` 中止；`listCatalog` 返回 `nonExportableIds` | 单测 + CLI | 全平台 | ✅ `commands`/`cli` 测试（DEVLOG 181） |
+| E-21 | origin 谱系 fork 链（v1.10，ADR-0024） | 导出含 `side`/`subagent`/`rewind` 的会话 | `side` 随父自动导出；`subagent` 连带；`rewind` 旧父默认不自动连带（显式勾选仍导出）；`--no-fork` 全部关闭 | 单测 | 全平台 | ✅ `commands` 测试（DEVLOG 181） |
+| E-22 | 不可导出会话的客户端置灰（v1.10，ADR-0024） | list 返回 `nonExportableIds`，渲染导出树并全选/点击 | SQLite 会话行禁用并标注「（SQLite 存储，暂不支持导出）」；组全选跳过不可导出项；导入冲突显示「不可覆盖（SQLite 存储）」 | 单测 + CDP | 全平台 | ✅ `client-render` 测试（DEVLOG 181） |
 
 ## 2. 导入用例（决策树 §3.1）
 
@@ -65,6 +68,8 @@
 | I-29 | 原子提交与覆盖备份（v1.8，ADR-0019） | 正常导入 / 覆盖已有文件 / 模拟中途失败 | 先写暂存目录再 rename 提交；覆盖前备份工作区文件；中途失败清理暂存并回滚，无半成品；Host/CLI 共用 `applyImport` | 单测 + CLI | 全平台 | ✅ `apply-import`/`import-pack` 测试 + CLI 手测（DEVLOG 156） |
 | I-30 | 预览同源、附件冲突与覆盖确认（v1.9，ADR-0022） | 预览含冲突与已有附件对象的包 | 预览目标路径与真实导入一致（同源 `planImportTargets`）、列出附件冲突数、客户端覆盖前二次确认 | 单测 | 全平台 | ✅ `commands` 测试（DEVLOG 163） |
 | I-31 | 导入进度与取消（v1.9，ADR-0021） | 通过 `task.start` 发起导入并 `task.poll` / `task.cancel` | 按 `IMPORT_STAGES` 发进度帧；取消抛 `E_TASK_CANCELLED`，已提交单元保留且可重试 | 单测 | 全平台 | ✅ `task-registry`/`exec-route`/`commands` 测试（DEVLOG 161） |
+| I-32 | SQLite 会话导入边界（v1.10，ADR-0024） | 包内会话 id 与目标 SQLite 会话冲突：`skip` / `overwrite`；目标存在其它 SQLite 会话时导入全新会话 | 预览标 `sqlite-storage` 且 `overwriteSupported:false`；`skip` 不写孤儿文件；`overwrite` 在写盘前拒绝「当前由 SQLite 存储托管…请改用「跳过」策略」；全新会话正常写 JSONL（由目标 DSH 懒迁移） | 单测 + CLI | 全平台 | ✅ `commands`/`import-pack`/`cli` 测试（DEVLOG 181） |
+| I-33 | 重建会话谱系保真（v1.10，ADR-0024） | `rebuildSessionViaService` 重建含 `origin`/`parentSession`/`agentPreset`/`isSeeded`/`delegationDepth` 的源会话 | 新会话保留上述 header 字段（`parentSession` 可被显式覆盖）；`stat()` 失败时回落默认值不崩溃 | 单测 | 全平台 | ✅ `rebuild` 测试（DEVLOG 181） |
 
 ## 3. 跨平台专项与平台分化
 
@@ -85,6 +90,7 @@
 | P-07 | 中文/空格/长路径 | 导出导入中文目录、空格路径 | 正常读写 | 单测 + CDP | 全平台 | ✅ 现有测试（中文路径） |
 | P-08 | 主题/语言 | 切换深/浅主题、中/英 | 文案与配色跟随 | 用户人工确认 | 全平台 | ✅ 用户已确认（2026-11-11） |
 | P-09 | 状态事件 cwd（ADR-0017） | Windows 源包含 `working-directory/change`（源根内 + 源根外）→ POSIX 目标导入 | 事件 cwd 映射为目标绝对路径（源根外回落目标根）；同平台字节不变；会话在目标端可完成投影 | 单测 + 集成 | 全平台（模拟） | ✅ 2026-11-12 macOS：单测 + 一次性 DSH_HOME headless 复验（projection 通过） |
+| P-10 | `workspace-root/change` 双事件与重定位（v1.10，ADR-0024） | 导入含 `workspace-root/change {cwd, host}` 的会话：跨平台、同平台换目录、同平台同目录 | 重定位时两种事件 cwd 均改写；新事件 `data.host` 一律剥离（cwd 未变也剥离）；同平台同目录字节不变；`repair` 保留 `host` | 单测 | 全平台（模拟） | ✅ `session-rewrite` 测试（DEVLOG 181） |
 
 ### 3.1 跨平台 CI（0.3.2 起的发布闸门）
 
@@ -92,8 +98,8 @@
 
 | Job | 平台 | 内容 | 判据 |
 |---|---|---|---|
-| `test` | ubuntu-latest、macos-latest、windows-latest（Node 22.15.0） | `npm run check` + `node --test "tests/unit/**/*.test.mjs"` + `node --test "tests/e2e/**/*.test.mjs"` | 三平台 0 失败（POSIX-only 用例在 Windows 上按既有逻辑 skip 属预期） |
-| `host-boot` | ubuntu-latest（Node 24） | `npm i -g pnpm@11 @deepseek-ai/dsh@0.2.2-rc.5` → 一次性 `DSH_HOME`（带 `.dsh-e2e-marker`）→ `dsh ci-web --from-default-profile web` → `dsh plugin --profile ci-web add "file:\$GITHUB_WORKSPACE"` → `SELFTEST` 探针启动 | 日志含 `command registered: mover`、`exec route registered: /api/mover/exec`、`DSH-PACK-AND-GO-SELFTEST`；且不含 `pending (waiting for service` |
+| `test` | ubuntu-latest、macos-latest、windows-latest（Node 24.22.3） | `npm run check` + `node --test "tests/unit/**/*.test.mjs"` + `node --test "tests/e2e/**/*.test.mjs"` | 三平台 0 失败（POSIX-only 用例在 Windows 上按既有逻辑 skip 属预期） |
+| `host-boot` | ubuntu-latest（Node 24.22.3） | `npm i -g pnpm@11 @deepseek-ai/dsh@0.3.0-rc.1` → 一次性 `DSH_HOME`（带 `.dsh-e2e-marker`）→ `dsh ci-web --from-default-profile web` → `dsh plugin --profile ci-web add "file:\$GITHUB_WORKSPACE"` → `SELFTEST` 探针启动 | 日志含 `command registered: mover`、`exec route registered: /api/mover/exec`、`DSH-PACK-AND-GO-SELFTEST`；且不含 `pending (waiting for service` |
 
 **执行方式**
 
@@ -126,6 +132,7 @@ DSH_PACK_AND_GO_SELFTEST=1 timeout 90 dsh ci-web --no-open --port 0
 | 导出：排除/预检/附件/符号链接/压缩 | E-08、E-09、E-10、E-11、E-12 |
 | 导出：结果与平台差异 | E-13、E-15、P-01、P-02 |
 | 导出：扫描失败/越界链接/机器名/进度取消（v1.8–v1.9） | E-16、E-17、E-18、E-19 |
+| 导出：SQLite 边界/谱系 fork/客户端置灰（v1.10） | E-20、E-21、E-22 |
 | 导入：输入/包格式/中央目录与上限 | I-01、I-02、I-20、I-21、I-26 |
 | 导入：目标目录 | I-03、I-04 |
 | 导入：工作区落点与四步判据（新建/复用/序号/空目录/空工作区/文件） | I-05、I-06、I-07、I-08、I-09、I-27 |
@@ -134,9 +141,10 @@ DSH_PACK_AND_GO_SELFTEST=1 timeout 90 dsh ci-web --no-open --port 0
 | 导入：附件与附件冲突 | I-15、I-16、I-30 |
 | 导入：登记/归组/激活/双记账 | I-17、I-18、I-22 |
 | 导入：结果提示/预览同源/进度取消 | I-19、I-23、I-30、I-31 |
+| 导入：SQLite 边界/重建谱系（v1.10） | I-32、I-33 |
 | 导入：文件引用路径/repair | I-24、R-01 |
 | 导入：权限预设/repair | I-25、R-02 |
-| 跨平台与平台分化 | P-01、P-02、P-03、P-04a/b、P-05a/b、P-06a/b/c、P-07、P-08、P-09 |
+| 跨平台与平台分化 | P-01、P-02、P-03、P-04a/b、P-05a/b、P-06a/b/c、P-07、P-08、P-09、P-10 |
 
 ## 5. 未决/待补用例（供排期）
 
@@ -152,6 +160,7 @@ DSH_PACK_AND_GO_SELFTEST=1 timeout 90 dsh ci-web --no-open --port 0
 > 2026-11-12 Linux 专项明细见 DEVLOG 134/136（一次性 `DSH_HOME`）；macOS 全量执行明细与证据见 §6（DEVLOG 140）。
 
 ## 6. 执行记录
+- 2026-12-14（Windows，Node 24.22.3，devlog 179–182）：DSH 0.3.0-rc.1 适配收尾，全量 `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"` → **329 项 / 319 通过 / 0 失败 / 10 跳过**；网络 compat **25/25 通过**；`npm run check` 0 漂移通过；`check-upstream` 对 0.3.0-rc.1 基线 `changed:false`；`npm pack --dry-run` 43 files。增量用例 E-20/E-21/E-22/I-32/I-33/P-10（任务 A/B/C/D）全部通过。D4 一次性 HOME 探针（LIST/REBUILD/EXPORT/IMPORT/CMD/FOLLOW）与 CDP 冒烟（侧栏按钮/浮层/CSS token/反馈链接/导出 3862 bytes/导入跳过 3 已存在/控制台 0 异常）均通过；未触发云端 CI（按纪律未 push）。
 - 2026-12-14（Windows，devlog 172）：移除零引用 `backup.js` 与 `backup.test.mjs`（5 项）并补全 `npm run check` 后，全量 `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"` → **276 项 / 267 通过 / 0 失败 / 9 跳过**；`npm run check` 通过。
 - 2026-11-27（GitHub Actions 首轮，run 45991534361，commit 5338b2e）：`cross-platform` 全绿——`test (ubuntu-latest)`、`test (macos-latest)`、`test (windows-latest)`、`host-boot (ubuntu)` 均 success；三平台 `npm run check` + unit + e2e 0 失败，ubuntu 上 `@deepseek-ai/dsh@0.2.2-rc.5` 真实宿主 boot 探针（`command registered: mover`、`exec route registered: /api/mover/exec`、`DSH-PACK-AND-GO-SELFTEST`）通过且无 pending。证据：Actions run 页面 + `host-boot-logs` 工件。
 

@@ -33,6 +33,7 @@
 | ADR-0021 | 长任务异步化、真实进度与取消（取代 T9.2/T9.4 旧决定） | Accepted | `host/task-registry`、`exec-route`、`client` |
 | ADR-0022 | 预览真实性：机器名、真实落点与附件冲突 | Accepted | `host/commands`、`core/manifest`、`client` |
 | ADR-0023 | 实现口径收敛：删除零引用实现、统一工作区标题规则 | Accepted | `core/workspace-title`、`host/register`、`cli` |
+| ADR-0024 | DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储 | Accepted | `package.json`、`core/session-rewrite`、`core/import-pack`、`host/rebuild`、`host/commands`、`cli`、`client` |
 
 ---
 
@@ -851,3 +852,59 @@ ADR-0020（路径安全）、审查清单 P1-1/P1-2。
 
 **后果**：公共 API 更小、无零引用导出；Host 与 CLI 的重名行为一致；含多个非法字符的文件名
 在 Windows 目标上可正常落盘。
+
+## ADR-0024 · DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储（2026-12-14，Accepted）
+
+**背景**：DSH 升级到 0.3.0-rc.1 后，按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 检出得到以下事实：
+`engines.dsh` 上界 `<0.3.0` 会在 0.3.0 正式版被拒载；宿主 `engines.node` 抬为
+`^24.22.3 || >=26.13.1`；`working-directory/change` 已废弃，改由 `workspace-root/change`
+（`data.cwd` + 可选 `data.host`）承载；`origin` 新增 `side`/`rewind`；可选 SQLite 持久化的
+`list()` 条目不提供 `location.path`/`sizeBytes`，且由 `sessions/.segments/*.json` 路由标记。
+相应检出见 [detect-0.3.0-rc.1.md](compat/reports/detect-0.3.0-rc.1.md)。
+
+**决定**
+
+1. **引擎与 CI 范围**：`engines.dsh` 扩为 `>=0.2.0 <0.4.0`（保留 0.2.x 旧宿主，同时容纳 0.3.x
+   与后续 0.3 预发布）；`engines.node` 同步为 `^24.22.3 || >=26.13.1`（不覆盖 Node 25.x，与
+   宿主声明一致）；CI 的 `test` 与 `host-boot` 统一 Node `24.22.3`，host-boot 钉
+   `@deepseek-ai/dsh@0.3.0-rc.1`。
+2. **工作目录事件（方案 3A）**：`src/core/session-rewrite.js` 同时识别旧 `working-directory/change`
+   与新 `workspace-root/change`，映射 `data.cwd`；`workspace-root/change` 带 `data.host` 时在
+   导入改写中剥离 `data.host`（迁移包不携带源机远端执行句柄/凭据，回落目标本机执行），不把
+   `host.cwd` 当本机路径映射；`repair` 同样修复两种事件的 `data.cwd`，但保留 `host` 字段。
+   导入触发条件从「仅跨平台」扩为「跨平台或源/目标 cwd 不同」（同平台换目录也重定位）。
+   旧 `working-directory/change` 兼容保留到 0.2.x 产物；包格式不变。
+3. **origin 谱系**：导出默认连带规则保留 `origin='subagent'`，并把 `origin='side'` 视为 fork
+   后代随父导出；`origin='rewind'` 的 `parentSession` 指向已归档作废的旧会话，默认不自动向上
+   拉取（用户显式勾选仍可导出），避免旧会话在目标机复活。`rebuild.js` 通过 `stat()` 保留源
+   header 的 `isSeeded`/`delegationDepth`/`origin`/`agentPreset`/`parentSession`（stat 缺失时
+   回落到旧默认）；导入 header 改写继续原样保留其余字段。
+4. **SQLite 会话存储边界**：当前版本只支持导出/覆盖默认 JSONL 存储的会话。SQLite 托管的会话
+   （`sessions/.segments/*.json` 路由标记或无 `location.path` 的快照）在目录中列出，但导出列表
+   置灰并标注暂不支持，Host/CLI 全选时报错、混选时默认跳过并显式提示、`--strict` 中止；导入
+   `inspect` 标注 `kind:'sqlite-storage'` 不可覆盖，`skip` 不写孤儿 JSONL，`overwrite` 在写盘前
+   以 `PACK_INVALID` 拒绝（即使磁盘存在旧 JSONL 残影）；全新会话仍正常写 JSONL，目标 DSH 可懒
+   迁移到 SQLite。未知字段/版本不猜测，不引入 SQLite 原生驱动或第三方依赖。
+
+**选项与取舍**
+
+- 引擎范围选「保留 0.2.x + 0.3.x」而非只支持 `>=0.3.0`：避免已有 0.2 用户被迫升级，且 0.3.0-rc.1
+  运行时本身已按 prerelease 匹配加载通过；仅支持新版属破坏性边界，需要额外迁移公告。
+- 工作目录选方案 3A（双事件兼容 + 剥离远端 host）而非保留/改写 `host.cwd`：`host` 是源机执行
+  主机句柄而非可移植路径，迁移后无法保证远端主机存在；删除可保证本机工作目录投影一致。
+- SQLite 选「显式边界」而非适配：读取 SQLite 需原生数据库协议/依赖，属新功能且超出维护期冻结；
+  静默忽略或误把残留 JSONL 当会话会造成假覆盖/数据丢失，因此全链路显式拒绝 + 提示。
+
+**后果**
+
+- 包格式 `SCHEMA_VERSION = 2` 不变，0.2.x 历史包仍可导入；CLI 命令/选项与 `/api/mover/exec`
+  action、错误码保持只增不删不改义。
+- 0.3.0 会话的 `workspace-root/change.data.host` 在跨平台/重定位导入后被剥离（本地化）；同
+  平台同目录时字节保真。
+- SQLite 会话当前不可导出/不可覆盖，UI 与 CLI 都必须给出明确提示而非静默丢数据。
+  相关行为由 `sqlite-routing.js`、`catalog.js`、`commands.js`、`cli/index.js`、`client.js` 与对应
+  单测/E2E 覆盖。
+
+**关联**：ADR-0007、ADR-0017 及其补充、ADR-0018、SPEC v1.10 §1.3/FR-8/FR-14/§10/§12、
+DESIGN §4/§4.1、fix-0.3.0-rc.1.md、DEVLOG 179–182。
+

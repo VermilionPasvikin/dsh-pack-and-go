@@ -4,7 +4,7 @@
 
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./package.json)
 [![tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](./tests)
-[![spec](https://img.shields.io/badge/spec-v1.9-informational.svg)](./docs/SPEC.md)
+[![spec](https://img.shields.io/badge/spec-v1.10-informational.svg)](./docs/SPEC.md)
 
 ---
 
@@ -38,10 +38,10 @@
 |---|---|
 | Windows 10/11 | ✅ 全链路验证 + CI 通过（POSIX 权限用例按预期跳过） |
 | macOS | ✅ CI 全量通过 + 真实 CDP UI 专项通过 |
-| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 0.2.2-rc.5 宿主 boot 通过 |
+| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 0.3.0-rc.1 宿主 boot 通过 |
 | WSL / Termux | 🧪 按 Node 运行环境支持（未单独验证） |
 
-要求：**Node.js ≥ 22.15**、装有 DSH 的任意 profile。
+要求：**Node.js `^24.22.3 || >=26.13.1`**、装有 DSH 的任意 profile。
 
 ---
 
@@ -80,7 +80,7 @@ dsh plugin --profile <profile> add ./dsh-pack-and-go-0.3.2.tgz
 
 也可以在 DSH 插件管理页添加本地路径，或直接输入 npm / GitHub 坐标。安装后侧边栏出现「**迁移对话或工作区**」入口。
 
-> 兼容性：DSH `>=0.2.0 <0.3.0`（当前 0.2.2-rc.5 已验证，2026-11-23 检出报告见 `docs/compat/reports/detect-0.2.2-rc.5.md`）；Node.js ≥ 22.15。
+> 兼容性：DSH `>=0.2.0 <0.4.0`（当前 0.3.0-rc.1 已验证，2026-12-14 检出报告见 [`docs/compat/reports/detect-0.3.0-rc.1.md`](docs/compat/reports/detect-0.3.0-rc.1.md)，修复记录见 [`docs/compat/reports/fix-0.3.0-rc.1.md`](docs/compat/reports/fix-0.3.0-rc.1.md)）；Node.js `^24.22.3 || >=26.13.1`。
 >
 > 0.3.2 行为变更（ADR-0022 / ADR-0023）：预览的目标路径与冲突与真实导入一致；`manifest.source.machineName` 默认写入（`--no-machine-name` 关闭）；诊断日志默认关闭（`DSH_PACK_AND_GO_DEBUG=1` 开启）；尺寸估算显示「正在估算」；会话标题只读文件头部（不再整文件解压）。
 >
@@ -136,7 +136,7 @@ flowchart LR
 
 几个关键设计：
 
-- 会话日志是 **zstd 多帧**（header 帧 + 事件帧）。导入时按需改写 header 的 `cwd`、`working-directory/change` 状态事件、`deliverables/presented` 文件引用与 `tool.meta.cwd`，并归一化源机器的 `auto` 权限预设；历史消息正文里的路径文本不动；
+- 会话日志是 **zstd 多帧**（header 帧 + 事件帧）。导入时按需改写 header 的 `cwd`、`working-directory/change` / `workspace-root/change` 状态事件（并剥离后者远端 `data.host`）、`deliverables/presented` 文件引用与 `tool.meta.cwd`，并归一化源机器的 `auto` 权限预设；历史消息正文里的路径文本不动；
 - 附件按 **sha256 内容寻址**存储，打包/恢复都按引用去重；
 - 导入后通过 DSH 服务登记工作区并 attach 会话；启动时自动修复「迁移后未归组/双记账」的会话；
 - DSH 已打开的会话缓存在内存里，**覆盖回滚/迁移后的新位置需要重启 DSH** 才能显示——结果文本会明确提示。
@@ -186,6 +186,7 @@ flowchart LR
 ## 🛡️ 安全与边界
 
 - **不删除用户数据**：覆盖前备份到 `<DSH_HOME>/dsh-pack-and-go-backup/<时间戳>/`；
+- **SQLite 会话边界**：当前仅支持导出/覆盖默认 JSONL 存储的会话；实验性 SQLite 存储（`sessions/.segments/*.json`）托管的会话在列表中置灰并标注暂不支持，Host/CLI 全选报错、混选显式跳过，导入时 `skip` 不写孤儿文件、`overwrite` 写盘前拒绝；全新会话仍写 JSONL 由目标 DSH 懒迁移（ADR-0024）；
 - **失败不回退**：目标目录不可写、包损坏等直接红字报错，不会静默换目录；
 - **拒绝危险包**：路径穿越、绝对路径、截断/损坏 zip 在校验阶段拒绝；
 - **重启提示**：已打开会话、迁移覆盖的新位置、空工作区需要重启 DSH 后显示（DSH 的内存缓存/启动索引限制）。
@@ -196,10 +197,10 @@ flowchart LR
 
 | 文档 | 内容 |
 |---|---|
-| [docs/SPEC.md](docs/SPEC.md) | 需求规格 v1.9 |
+| [docs/SPEC.md](docs/SPEC.md) | 需求规格 v1.10 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 技术设计（含导入/导出行为决策树） |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | ADR 决策记录 |
-| [docs/TEST-CASES.md](docs/TEST-CASES.md) | 黑盒用例 v1.9 + 决策树覆盖矩阵 |
+| [docs/TEST-CASES.md](docs/TEST-CASES.md) | 黑盒用例 v1.10 + 决策树覆盖矩阵 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 开发日志 |
 | [docs/INDEX.md](docs/INDEX.md) | 当前状态与文档地图 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 发布流程（npm / dsh-market） |
@@ -212,13 +213,13 @@ flowchart LR
 node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"
 ```
 
-Linux / macOS CI 全量 0 失败（含 Ubuntu 真实 DSH 0.2.2-rc.5 宿主 boot 探针）；Windows 全量 0 失败（POSIX 权限用例按预期跳过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
+Linux / macOS CI 全量 0 失败（含 Ubuntu 真实 DSH 0.3.0-rc.1 宿主 boot 探针）；Windows 全量 0 失败（POSIX 权限用例按预期跳过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
 
 ---
 
 ## 🗺️ 状态与限制
 
-- 版本 `0.3.2`（SPEC v1.9）；发布渠道：npm（`0.3.2` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
+- 版本 `0.3.2`（SPEC v1.10）；发布渠道：npm（`0.3.2` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
 - Web UI 长任务支持阶段进度条与尽力而为的取消（任务注册表 + 500 ms 轮询，ADR-0021）；CLI 维持同步执行；
 - 三平台自动化 CI（Windows / macOS / Linux + Ubuntu 真实宿主 boot）已作为发布闸门就绪；
 - 已打开会话的回滚/迁移位置显示需要重启 DSH（DSH 未提供会话 reload API）。

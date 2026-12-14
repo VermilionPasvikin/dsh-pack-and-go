@@ -1,6 +1,6 @@
-# DSH 跨平台迁移助手（dsh-pack-and-go）· 需求规格 v1.9
+# DSH 跨平台迁移助手（dsh-pack-and-go）· 需求规格 v1.10
 
-> 状态：**已冻结 v1.9**（2026-11-27，进入持续维护期；历史版本演进摘要见文末附录）。
+> 状态：**已冻结 v1.10**（2026-12-14，进入持续维护期；历史版本演进摘要见文末附录）。
 > 冻结规则：需求变更必须先写 ADR（`docs/DECISIONS.md`），再更新本文件并升版本号。
 > 一句话：**在任意平台的 DSH 之间，把「对话 + 工作区」打包成一个可离线传输的文件，在另一台机器、另一个平台、另一种 DSH 安装形态里导入并继续使用。**
 
@@ -55,7 +55,7 @@
 
 - 在 Linux/macOS 上，`isAbsolute('C:\\x') === false` → 带 Windows cwd 的会话头会被判为**非法 header，会话无法打开**。
 - 因此 **Windows → POSIX 必须改写 cwd**；反向（POSIX → Windows）虽然能通过绝对性检查，但 cwd 指向不存在路径，工作区归属也会失败。
-- `@deepseek-ai/dsh-working-directory` 的投影把最近一次 `working-directory/change` 的 `data.cwd` 作为运行时状态，并用同一个 `isAbsolute` 校验；因此 **跨平台还必须改写该事件 cwd**（ADR-0017），否则会话在投影阶段失败，UI 显示「历史加载失败 … Invalid input」。
+- `@deepseek-ai/dsh-working-directory` 的投影把最近一次工作目录事件的 `data.cwd` 作为运行时状态，并用同一个 `isAbsolute` 校验；0.2.x 事件为 `working-directory/change`，0.3.0 起改为 `workspace-root/change`（`data.cwd` + 可选 `data.host`，`working-directory/change` 已废弃）。因此 **跨平台/换目录必须改写两种事件的 `data.cwd`**（ADR-0017、ADR-0024），并在导入重定位时剥离远端 `data.host`，否则会话在投影阶段失败，UI 显示「历史加载失败 … Invalid input」或指向不存在的源机主机。
 
 `packages/workspace/workspace/src/paths.ts`：
 
@@ -235,7 +235,9 @@ DSH 没有“会话/工作区导入导出”的官方能力（只有单会话日
 - **仅对话导入**：会话归属由包内 workspaceKey + 目标目录决定；无 workspaceKey 的会话保留源 cwd（未分组）。
 - **空工作区**：包内无会话的工作区也登记并还原文件（结果标注「暂无对话」）。
 - **结构化文件引用**：`deliverables/presented` 的 `files[].path`、`tool` 事件的 `meta.cwd` 随 cwd 映射改写（ADR-0017 补充）；历史消息正文不改。
+- **工作目录事件**：`working-directory/change`（兼容 0.2.x）与 `workspace-root/change`（0.3.0+）的 `data.cwd` 均随 cwd 映射改写；`workspace-root/change.data.host` 为源机远端执行句柄，跨平台/重定位导入时剥离以回落目标本机（ADR-0024）。
 - **权限状态**：源机器 `auto` 预设归一化为 `workspace-write`（ADR-0017 补充二），保证目标 profile 可恢复会话。
+- **SQLite 会话边界**：仅支持导入/覆盖默认 JSONL 会话；SQLite 托管会话在预览中标为不可覆盖（`sqlite-storage`），`skip` 不写孤儿文件，`overwrite` 在写盘前拒绝（ADR-0024）。
 
 ### FR-9 文件系统兼容预检与转换（v0.2 新增）
 
@@ -281,7 +283,7 @@ DSH 没有“会话/工作区导入导出”的官方能力（只有单会话日
 
 ### FR-14 分支 / 子会话（沿用 v0.1）
 
-默认连带 fork 链与子代理会话，可关闭并提示丢失范围。
+默认连带 fork 链与子代理/侧栏（`subagent`/`side`）会话，可关闭并提示丢失范围；`rewind` 的旧父会话默认不自动连带（用户显式勾选仍导出），避免已归档旧会话在目标机复活（ADR-0024）。
 
 ### FR-15 错误与恢复（v0.2 增补）
 
@@ -463,7 +465,7 @@ workspaces/
 3. **导入 = 文件写回 + cwd 改写 + 工作区登记**：
    - 同平台同路径：直接复制，零解析；
    - 跨平台/改路径：解出第一帧 header、改 `cwd`、重压缩、拼接其余帧（需要 zstd 帧扫描）；
-   - 跨平台时再解压事件帧，仅改写 `working-directory/change` 的 `data.cwd`（ADR-0017），其余事件保持原样；
+   - 跨平台/换目录时再解压事件帧，改写 `working-directory/change` 与 `workspace-root/change` 的 `data.cwd`（ADR-0017/ADR-0024），并剥离 `workspace-root/change.data.host`，其余事件保持原样；
    - 工作区用 `workspaces.create({path})` 登记（路径必须已存在且合法）。
 4. **会话写入**：写新的 generation 文件（不覆盖已提交文件）；同 id 冲突时按 FR-10 处理。
 5. **进度**：Host 侧任务注册表（`src/host/task-registry.js`）+ `POST /api/mover/exec` 的 `task.start` / `task.poll` / `task.cancel`（Client 500 ms 轮询，ADR-0021）。
@@ -474,7 +476,7 @@ workspaces/
 | 风险 | 影响 | 缓解 |
 |---|---|---|
 | header cwd 改写出错 | 会话打不开 | 改写后解回校验 header 与行数；失败回滚；原文件不动 |
-| 状态事件 cwd 未改写 | 跨平台会话在目标端打不开（投影 `isAbsolute` 失败） | 跨平台导入改写 `working-directory/change`（ADR-0017）；单测 + 一次性 DSH_HOME headless 复验 |
+| 状态事件 cwd 未改写 | 跨平台/重定位会话在目标端打不开（投影 `isAbsolute` 失败） | 跨平台或换目录导入改写 `working-directory/change` / `workspace-root/change` 并剥离远端 `host`（ADR-0017/ADR-0024）；单测 + 一次性 DSH_HOME headless 复验 |
 | zstd 帧扫描实现错误 | 会话损坏 | 单元测试覆盖多帧/尾帧/RLE/checksum；与官方实现对照 |
 | 平台文件名冲突 | 导入失败或丢文件 | FR-9 预检 + 自动重命名 + 报告；绝不静默跳过 |
 | 活跃会话写锁 | 导入失败 | 检测活跃会话；提示先结束；导出只读 |
@@ -493,6 +495,7 @@ workspaces/
 - 不做云同步/网络传输（只生成文件）。
 - 不做自动重启 DSH。
 - 不做“无本地 DSH_HOME”的纯远端拉取。
+- 不导出/不覆盖实验性 SQLite 会话存储（`sessions/.segments/*.json`）的会话；仅支持默认 JSONL 存储的导出与文件级覆盖，SQLite 会话在 UI/CLI 显式标记或报错，全新会话仍可写入 JSONL 后由目标 DSH 懒迁移（ADR-0024）。
 
 ---
 
@@ -502,7 +505,7 @@ workspaces/
 2. 选择模型验收：勾一个工作区默认全选其对话；取消部分对话后仍可导出；「只带文件」只导出项目；只勾对话可导出且导入后正确归组；未归入工作区的对话可选。
 3. 500 MB 工作区导出进度完整，取消后清理临时文件。
 4. **跨平台验收**：在一次性 `DSH_HOME`（`%TEMP%` 或 `/tmp`）中模拟：
-   - Windows 包 → 用 POSIX 规则校验：会话 header cwd 已改写、`isAbsolute` 通过；会话日志内 `working-directory/change` 事件 cwd 同样已改写且 `isAbsolute` 通过（ADR-0017）；
+   - Windows 包 → 用 POSIX 规则校验：会话 header cwd 已改写、`isAbsolute` 通过；会话日志内 `working-directory/change` 与 `workspace-root/change` 事件 cwd 同样已改写且 `isAbsolute` 通过，后者远端 `data.host` 已剥离（ADR-0017/ADR-0024）；
    - 含 Windows 非法文件名的包 → 导入预检报告并自动重命名；
    - POSIX 大小写冲突包 → 冲突被检测并处理。
 5. 导入后工作区与对话出现在侧边栏，会话可打开、可继续发消息（界面与历史正常）。
@@ -516,7 +519,7 @@ workspaces/
 
 ## 12. 决策与未决项
 
-已确认决策的完整记录见 `docs/DECISIONS.md`；下表为 v1.0 基线决策，v1.1 之后新增的决定（ADR-0007~0023）以该文件为准：
+已确认决策的完整记录见 `docs/DECISIONS.md`；下表为 v1.0 基线决策，v1.1 之后新增的决定（ADR-0007~0024）以该文件为准：
 
 | 编号 | 主题 | 状态 |
 |---|---|---|
@@ -526,6 +529,7 @@ workspaces/
 | ADR-0004 | CLI 入口 | Accepted（已由 ADR-0009 落地） |
 | ADR-0005 | 会话头 cwd 改写 | Accepted |
 | ADR-0006 | 导入冲突与默认值 | Accepted |
+| ADR-0024 | DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储（v1.10） | Accepted |
 
 **已决项**：CLI 入口已按 ADR-0009（M6）落地为独立 CLI `dsh-pack-and-go`（`src/cli/index.js`，支持 `export` / `import` / `repair`）。
 
@@ -542,9 +546,12 @@ workspaces/
 
 ---
 
-## 附录：版本演进史（v0.2–v1.9）
+## 附录：版本演进史（v0.2–v1.10）
 
-> 历史演进记录（由正文顶部迁至此处，内容保留原貌）：v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013/0014/0015 驱动；v1.3/v1.4 由 ADR-0016 B1/B2 驱动；v1.5/v1.6/v1.7 由 ADR-0017 系列驱动；v1.8 由 ADR-0019/0020 驱动；v1.9 由 ADR-0021/0022 驱动。
+> 历史演进记录（由正文顶部迁至此处，内容保留原貌）：v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013/0014/0015 驱动；v1.3/v1.4 由 ADR-0016 B1/B2 驱动；v1.5/v1.6/v1.7 由 ADR-0017 系列驱动；v1.8 由 ADR-0019/0020 驱动；v1.9 由 ADR-0021/0022 驱动；v1.10 由 ADR-0024 驱动。
+
+### v1.10（相对 v1.9，2026-12-14）
+- **DSH 0.3.0-rc.1 适配（ADR-0024）**：`engines.dsh` 扩为 `>=0.2.0 <0.4.0`、`engines.node` 同步为 `^24.22.3 || >=26.13.1`；`working-directory/change` 与 `workspace-root/change` 双事件改写，导入/重定位剥离远端 `data.host`；`origin='side'` 随父导出、`rewind` 旧父不自动连带、重建保留源 header 谱系；SQLite 会话仅显式标记/拒绝导出与覆盖，默认 JSONL 存储路径不变（§1.3/FR-8/FR-14/§10）。
 
 ### v1.9（相对 v1.8，2026-11-27）
 - **进度与取消（ADR-0021）**：恢复 FR-5/FR-11 的「总进度、当前文件、已用时间、取消」：Host 侧任务注册表（`task.start`/`task.poll`/`task.cancel`），客户端 500 ms 轮询（首帧 ≤300 ms），取消为尽力而为且已原子提交的单元保留。覆盖 T9.2/T9.4 旧决定（2026-11-11）。

@@ -110,3 +110,16 @@
 - 宿主 Node 24.22.3 全量测试 329 / 319 pass / 0 fail / 10 skipped；网络 compat 25/25；CDP 导出/导入流程无控制台异常；D4 探针 LIST/REBUILD/EXPORT/IMPORT/CMD/FOLLOW 通过（详见 `docs/compat/reports/fix-0.3.0-rc.1.md`）。
 
 **状态**：DSH 0.3.0 运行时契约适配与缺陷修复完成；引擎/CI/文档收尾见 devlog 182。
+
+## 182 · 2026-12-14 · 升级 DSH 0.3.0 引擎声明、CI 与联动文档收尾
+
+**背景**：完成 DSH 0.3.0-rc.1 适配后的联动同步，消除版本/基线与文档漂移。
+
+**变更**
+- 声明/CI：`package.json` `engines.dsh >=0.2.0 <0.4.0`、`engines.node ^24.22.3 || >=26.13.1`；`cross-platform.yml` test/host-boot Node 24.22.3、host-boot `@deepseek-ai/dsh@0.3.0-rc.1`；`upstream-watch.yml` Node 24.22.3。
+- 文档：新增 ADR-0024，SPEC 升 v1.10；同步 README、RELEASE、INDEX、DESIGN、UPSTREAM-COMPAT、TEST-CASES、AGENTS；新增 `docs/compat/reports/fix-0.3.0-rc.1.md` 并更新 `detect-0.3.0-rc.1.md` 修复后状态。
+
+**验证**
+- `npm run check` 0 漂移 0 死链通过；全量 329/319 pass/0 fail/10 skip；网络 compat 25/25；`check-upstream` 对 0.3.0-rc.1 基线 `changed:false`；`npm pack --dry-run` 43 files；未触发云端 CI（未 push）。
+
+**状态**：DSH 0.3.0-rc.1 适配与收尾完成。

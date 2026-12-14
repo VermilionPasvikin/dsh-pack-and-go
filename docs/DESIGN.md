@@ -132,7 +132,7 @@ tests/
    └─ 绿字：「已导出 N 个对话[，含 M 个工作区（K 个文件）]到 <路径>（B 字节）[；预检 R 项]」
 ```
 
-## 4. 关键接口（已用 `cordis_inspect_query` 核实，2026-11-10，DSH 0.2.2-rc.1；2026-11-23 在 DSH 0.2.2-rc.5 上复验通过，见 `docs/compat/reports/detect-0.2.2-rc.5.md`）
+## 4. 关键接口（已用 `cordis_inspect_query` 核实，2026-11-10，DSH 0.2.2-rc.1；2026-11-23 在 DSH 0.2.2-rc.5 上复验通过；2026-12-14 在 DSH 0.3.0-rc.1 上复验通过，见 `docs/compat/reports/detect-0.3.0-rc.1.md` 与 `fix-0.3.0-rc.1.md`）
 
 > 来源：当前 Host 的 `Service.listService`（host）。实现时仍须在目标 Host 上以运行时
 > `ctx.get()` 校验；不同 DSH 版本可能有差异，不使用未在本文列出的方法。
@@ -143,6 +143,7 @@ tests/
 - `open(id, 'read'|'write', options?)` → `SessionHandle`（写被占用抛 `SessionAlreadyOwnedError`）
 - `stat(id, options?)` → `{ header, formatStatus?, revision, eventCount?, sizeBytes?, location? } | undefined`
 - `list(options?)` → `SessionPersistenceSnapshot[]`
+- **SQLite 存储边界（ADR-0024）**：默认 JSONL 后端的条目含 `location: { kind: 'jsonl', path }`（`locationPath` 用于读取）；启用 SQLite 存储时，被 SQLite 接管的会话**不含 `location.path`**（快照无可用 JSONL 路径）。插件所有 `location.path` 访问必须保留空值判断；此类会话由 `sessions/.segments/*.json` 识别（`src/core/sqlite-routing.js`），仅支持显式标记/跳过，不导出、不文件级覆盖。
 - `SessionHandle`：`read(offset?, length?)` → `{ events, eventState }`；`append(events)`；`flush()`；`close()`
 
 ### workspaceRegistry（工作区）
@@ -229,7 +230,8 @@ tests/
 ## 4.1 会话日志改写策略（ADR-0007 / ADR-0017 及其补充）
 
 - **header 改写**：只解压首帧、改 `cwd`/`id`/`parentSession`，其余帧字节原样拼接；
-- **状态事件改写（ADR-0017）**：跨平台导入且 `targetCwd` 存在时，改写 `working-directory/change` 的 `data.cwd`（按行边界重压，默认 1 MB/帧，checksum 跟随原帧）；
+- **状态事件改写（ADR-0017 / ADR-0024）**：导入时若 `targetCwd` 存在，且（跨平台或源 cwd ≠ 目标 cwd，即任意重定位），改写 `working-directory/change` 与 `workspace-root/change` 的 `data.cwd`（按行边界重压，默认 1 MB/帧，checksum 跟随原帧）；`workspace-root/change` 若含远端 `data.host`，一律剥离（cwd 未变也剥离）；同平台同目录且 cwd 相等的会话保持字节不变；
+- **谱系保真（ADR-0024）**：导出默认连带 `origin='side'` 与 `subagent` 后代；`origin='rewind'` 的旧父会话不自动连带（显式勾选仍导出）；`rebuildSessionViaService` 重建时通过 `stat()` 保留源 `isSeeded` / `delegationDepth` / `origin` / `agentPreset`，`parentSession` 仅在显式传入时覆盖；
 - **结构化文件引用改写（ADR-0017 补充）**：重定位导入（源 cwd ≠ 目标 cwd，含同平台换目录）时，将 `deliverables/presented` 的文件路径改为工作区相对 POSIX 路径，并将 `tool` 事件的 `meta.cwd` 映射到目标 cwd；另提供 CLI `repair` 命令修复已导入会话的失效绝对路径；
 - **权限预设归一化（ADR-0017 补充二）**：导入/repair 时将源机器的 `auto` 权限预设归一化为 `workspace-write`（sandbox `danger-full-access`→`workspace-write`、approval `never`→`ask`），避免目标 profile 报「Session unavailable」；
 - **映射**：源根下 → 目标根 + 相对路径（分隔符转目标平台，win32 忽略大小写）；源根外/源根缺失 → 目标根；历史消息正文不改；

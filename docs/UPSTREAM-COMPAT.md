@@ -63,7 +63,7 @@ DSH 升级（尤其 nightly 渠道自动更新）可能破坏这些契约，且�
 
 | 服务 / 方法 | 破坏方式 | 检出 | 修复 | 回归 |
 |---|---|---|---|---|
-| `sessionPersistence.list() → Snapshot[]`；`Snapshot.{header,sizeBytes,eventCount,formatStatus,location.path}` | 返回字段改名/删除（如 `location.path` 移动）→ 目录读取失败或路径为空 | D3 类 B-1；探针 `DSH-PACK-AND-GO-LIST` 日志 | 改字段访问；标题兜底逻辑（`catalog.js`）同步改 | 单测 `catalog.test.mjs` + D4 |
+| `sessionPersistence.list() → Snapshot[]`；`Snapshot.{header,sizeBytes,eventCount,formatStatus,location.path}` | 返回字段改名/删除（如 `location.path` 移动）→ 目录读取失败或路径为空；SQLite 后端条目无 `location.path`（2026-12-14 rc.1 已确认，ADR-0024） | D3 类 B-1；探针 `DSH-PACK-AND-GO-LIST` 日志 | 改字段访问；保持 `location?.path` 空值判断，无路径条目归为不可导出/不可覆盖并提示 | 单测 `catalog.test.mjs` + D4 |
 | `sessionPersistence.create/open`、`SessionHandle.read/append/flush/close` | 签名/行为变化（ADR-0007 方案 C 依赖） | D3 类 B-2；探针 `DSH-PACK-AND-GO-REBUILD` | 适配 handle API | 单测 `rebuild.test.mjs` + D4 |
 | `workspaceRegistry.create(path,title)/list()`；`Workspace.{id,path,title,sessionIds,attachSession,detachSession}` | 方法改名/语义变化 → 登记/归组失败 | D3 类 B-3；探针 `DSH-PACK-AND-GO-WS` 日志 | 适配（对照 `@deepseek-ai/dsh-workspace` 包） | 单测 `register.test.mjs` + D4 |
 | `sessionQuery.readTitleSnapshots(ids)` | 返回结构变化 → 标题失败（有兜底，非致命） | D3 类 B-4 | 适配或维持兜底 | 单测 + D4 |
@@ -79,7 +79,8 @@ DSH 升级（尤其 nightly 渠道自动更新）可能破坏这些契约，且�
 | 会话目录 `sessions/<--projectKey(cwd)-->/<id>/session.v4.jsonl.zstd`（zstd 多帧：首帧 header JSON `{type:'session',version:4,...}` + 事件帧） | `src/core/paths.js`（复刻 `projectKey/encodeSegment`）、`session-rewrite.js`、`zstd-frames.js`、`constants.js`（`SESSION_FORMAT_VERSION=4`） | 格式版本升 v5/文件名变/header 字段变化/帧结构变化（如不再按行分帧） | D3 类 C-1：契约包 `dsh-session-format*`、`dsh-session-persistence-jsonl` diff；探针 REBUILD | 优先走 ADR-0007 方案 C（服务重建）；若文件名/目录规则变，更新 `paths.js` 复刻算法与测试向量 | 单测 `paths/session-rewrite/zstd-frames` + 导入导出 E2E |
 | `storages/workspace.json`（`unit.version:2`、`tables.workspaces`、`global.workspaceIds/archivedSessionIds/pinnedSessionIds`） | 存储版本升 3 / 结构变化 → CLI 直接读写后 DSH 不识别 | D3 类 C-2：契约包 `dsh-workspace` diff | 改 CLI 读写逻辑；无法兼容时标注仅 CLI 受限 | `tests/e2e/cli.test.mjs` + D4 |
 | `attachments/v1/{objects,file-objects,files}/<hex2>/<sha256>` | 布局变化（目录名/寻址方式） | D3 类 C-3：契约包 `dsh-attachment-local` diff | 更新 `src/core/attachments.js` 路径常量 | 单测 `attachments.test.mjs` + E2E |
-| 事件 schema：`working-directory/change.data.cwd`、`deliverables/presented`、`tool.meta.cwd`、`permission/preset` 等（ADR-0017 系列） | 事件类型/字段变化 → 改写失效或改写错字段 | D3 类 C-4：`dsh-session-format-catalog` diff + 真实会话样本 | 更新改写规则；旧包兼容策略走 ADR | 单测 + 真实会话导入回归 |
+| 事件 schema：`working-directory/change.data.cwd`、`workspace-root/change.{cwd,host?}`（0.3.0 废弃前者，ADR-0024）、`deliverables/presented`、`tool.meta.cwd`、`permission/preset`、`session/title`、`origin` 等（ADR-0017 系列 / ADR-0024） | 事件类型/字段变化 → 改写失效或改写错字段 | D3 类 C-4：`dsh-session-format-catalog` diff + 真实会话样本 | 同时改写两种 cwd 事件并剥离远端 `host`；标题事件兼容 `session/title` 与 `session/rename`；旧包兼容策略走 ADR | 单测 + 真实会话导入回归 |
+| SQLite 会话路由 `sessions/.segments/*.json`（`{id}` 记录） | 布局/文件名变化 → 收不到 SQLite 会话清单，残留旧 JSONL 被误导出或覆盖 | D3 类 C-4/C-5；扫描 `.segments/*.json` | `src/core/sqlite-routing.js` 容错扫描；仅支持 JSONL 导出/覆盖，SQLite 会话显式跳过/拒绝 | 单测 + CLI E2E |
 
 ### 2.4 类别 D：Client UI 运行时
 
@@ -100,7 +101,7 @@ DSH 升级（尤其 nightly 渠道自动更新）可能破坏这些契约，且�
 | `cordis.patch.yml` 方言（`insert: [{id,name,config}]`） | loader patch 方言变化 → 安装后不加载 | D3 类 E-1：契约包 `cordis-plugin-loader/include` diff | 按新方言改 patch 文件 | 一次性 profile 安装验证 |
 | `package.json`：`dsh.bundle.patch`、`dsh.client.*`、`engines.dsh`、`exports` | 清单语义变化 | D3 类 E-2 | 更新清单字段 | `npm pack --dry-run` + 安装验证 |
 | `dsh plugin add` 安装链路、`DSH_HOME`/`DSH_VERSION` 环境变量 | 安装方式/环境变量变化 | D3 类 E-3 | 更新文档与 README | 安装验证 |
-| Node/Electron 运行时（`engines.node >=22.15`；zstd/`node:zlib` 能力） | 运行时降级/能力移除 | D3 类 E-4 | 更新 engines 或替换实现 | 单测 + E2E |
+| Node/Electron 运行时（`engines.node ^24.22.3 || >=26.13.1`，DSH 0.3.0 起；zstd/`node:zlib` 能力） | 运行时降级/能力移除 | D3 类 E-4 | 更新 engines 或替换实现 | 单测 + E2E |
 
 ### 2.6 契约包 → 依赖类别对照
 
@@ -142,7 +143,7 @@ DSH 升级（尤其 nightly 渠道自动更新）可能破坏这些契约，且�
 | `freeze-baseline` | 成功 | — | 错误 |
 | `probe-host` | 找到 dsh CLI | — | 未找到/运行失败 |
 
-**前置条件**：Node ≥ 22.15；网络可达 `registry.npmjs.org`；本机有 dsh CLI（用于 D4 探针，
+**前置条件**：Node `^24.22.3 || >=26.13.1`；网络可达 `registry.npmjs.org`；本机有 dsh CLI（用于 D4 探针，
 可选，Windows 桌面版自带 `F:\dsh\resources\runtime\cli\bin\dsh.cmd`，或 `npm i -g @deepseek-ai/dsh@<版本>`）。
 
 ---
