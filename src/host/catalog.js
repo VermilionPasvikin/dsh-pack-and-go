@@ -16,21 +16,25 @@ import { scanFramesPartial } from '../core/zstd-frames.js'
 import { ERROR_CODES, MoverError } from '../core/errors.js'
 
 /**
- * 从会话事件提取标题（rename 事件优先，其次首条用户消息）。
+ * 从会话事件提取标题（session/title 事件优先，其次首条用户消息）。
  *
- * 语义（对齐 DSH 侧栏）：标题最终跟随最后一次 rename；没有 rename 时用首条用户
- * 消息前 24 字。这里遍历全部事件（不提前 break），否则「先有用户消息、后有
- * rename」的会话会一直显示旧标题。
+ * 语义（对齐 DSH 侧栏）：标题最终跟随最后一次标题事件；没有标题事件时用首条
+ * 用户消息前 24 字。这里遍历全部事件（不提前 break），否则「先有用户消息、后有
+ * 标题」的会话会一直显示旧标题。
  * @param {object[]} events
  * @returns {string | undefined}
  */
 export function titleFromEvents(events) {
-  let renameTitle
+  let latestTitle
   let firstUserTitle
   for (const event of events) {
-    if (event?.type === 'session/rename' && typeof event.data?.title === 'string') {
+    // 0.3.0 起标题事件为 session/title；保留 session/rename 以兼容旧包与旧事件。
+    if (
+      (event?.type === 'session/title' || event?.type === 'session/rename') &&
+      typeof event.data?.title === 'string'
+    ) {
       const title = event.data.title.trim()
-      if (title.length > 0) renameTitle = title
+      if (title.length > 0) latestTitle = title
       continue
     }
     if (firstUserTitle === undefined && event?.type === 'user/message') {
@@ -43,7 +47,7 @@ export function titleFromEvents(events) {
       }
     }
   }
-  return renameTitle ?? firstUserTitle
+  return latestTitle ?? firstUserTitle
 }
 
 /**

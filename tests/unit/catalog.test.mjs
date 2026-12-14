@@ -115,23 +115,28 @@ test('loadCatalog 缺少必要服务时报错', async () => {
 })
 
 
-test('titleFromEvents：rename 优先于首条用户消息（P2-14④）', () => {
+test('titleFromEvents：session/title 优先于首条用户消息（P2-14④）', () => {
   const events = [
     { type: 'user/message', data: { content: [{ type: 'text', text: '最初的提问' }] } },
-    { type: 'session/rename', data: { title: '正式标题' } },
+    { type: 'session/title', data: { title: '正式标题' } },
   ]
   assert.equal(titleFromEvents(events), '正式标题')
 })
 
-test('titleFromEvents：多次 rename 取最后一次', () => {
+test('titleFromEvents：多次 session/title 取最后一次', () => {
   const events = [
-    { type: 'session/rename', data: { title: '旧标题' } },
-    { type: 'session/rename', data: { title: '新标题' } },
+    { type: 'session/title', data: { title: '旧标题' } },
+    { type: 'session/title', data: { title: '新标题' } },
   ]
   assert.equal(titleFromEvents(events), '新标题')
 })
 
-test('titleFromEvents：没有 rename 时用首条用户消息前 24 字', () => {
+test('titleFromEvents：兼容旧 session/rename 事件', () => {
+  const events = [{ type: 'session/rename', data: { title: '旧版标题' } }]
+  assert.equal(titleFromEvents(events), '旧版标题')
+})
+
+test('titleFromEvents：没有标题事件时用首条用户消息前 24 字', () => {
   const events = [
     { type: 'user/message', data: { content: [{ type: 'text', text: '  第一句  ' }] } },
     { type: 'user/message', data: { content: [{ type: 'text', text: '第二句' }] } },
@@ -173,7 +178,7 @@ test('loadCatalog 在 sessionQuery 缺失时用头部读取标题（P2-9）', as
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-catalog-'))
   try {
     const header = { type: 'session', version: 4, id: 's1', createdAt: 1, cwd: '/p' }
-    const rename = { type: 'session/rename', seq: 1, data: { title: 'Final Name' } }
+    const rename = { type: 'session/title', seq: 1, data: { title: 'Final Name' } }
     const logPath = join(dir, 's1.v4.jsonl.zstd')
     await writeFile(
       logPath,

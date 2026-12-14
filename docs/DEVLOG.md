@@ -81,3 +81,16 @@
 - 定向 compat 测试与网络 compat 25/25 通过；`check-upstream` 对新基线返回 `changed:false`。基线冻结后的文档/CI 基线漂移在 devlog 182 统一收敛。
 
 **状态**：兼容工具缺陷已修复，0.3.0-rc.1 基线已冻结。
+
+## 180 · 2026-12-14 · 修复会话标题兜底事件识别
+
+**背景**：`src/host/catalog.js` 标题兜底只监听 `session/rename`，而 DSH 两版实际写入为 `session/title`，导致无 `sessionQuery` 时标题兜底失效。
+
+**变更**
+- `src/host/catalog.js`：`titleFromEvents` 同时识别 `session/title` 与 `session/rename`，取最新标题。
+- `tests/unit/catalog.test.mjs`：新增 `session/title` 用例并保留旧 `session/rename` 兼容覆盖。
+
+**验证**
+- `node --test tests/unit/catalog.test.mjs` 通过；全量回归见 devlog 181/182。
+
+**状态**：标题兜底事件兼容修复完成。
