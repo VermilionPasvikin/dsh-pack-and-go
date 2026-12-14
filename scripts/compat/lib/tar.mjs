@@ -129,10 +129,22 @@ export function parseTarEntries(buffer) {
 }
 
 /**
+ * 解压并解析 .tgz（npm tarball），同时保留条目偏移所指向的解压缓冲区。
+ * 调用方若要按条目切片算 hash，必须使用返回的 buffer，不能用原始 tgz。
+ * @param {Buffer} tgzBuffer
+ * @returns {{ buffer: Buffer, entries: Array<{ name: string, typeflag: string, size: number, start: number, end: number }> }}
+ */
+export function parseTarGzArchive(tgzBuffer) {
+  const buffer = zlib.gunzipSync(tgzBuffer)
+  return { buffer, entries: parseTarEntries(buffer) }
+}
+
+/**
  * 解压并解析 .tgz（npm tarball）。
+ * 条目偏移基于解压后的缓冲区；只有条目、没有缓冲区时不要用原始 tgz 切片。
  * @param {Buffer} tgzBuffer
  * @returns {Array<{ name: string, typeflag: string, size: number, start: number, end: number }>}
  */
 export function parseTarGz(tgzBuffer) {
-  return parseTarEntries(zlib.gunzipSync(tgzBuffer))
+  return parseTarGzArchive(tgzBuffer).entries
 }

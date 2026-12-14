@@ -9,7 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import zlib from 'node:zlib'
 
-import { parseTarEntries, parseTarGz } from '../../scripts/compat/lib/tar.mjs'
+import { parseTarEntries, parseTarGzArchive } from '../../scripts/compat/lib/tar.mjs'
 
 const BLOCK = 512
 
@@ -112,16 +112,19 @@ test('数据超出缓冲区时抛错', () => {
   assert.throws(() => parseTarEntries(tar), /数据超出缓冲区/)
 })
 
-test('parseTarGz 解压 gzip 包装的 tar', () => {
+test('parseTarGzArchive 返回解压缓冲区与对应条目偏移', () => {
   const content = Buffer.from('{"a":1}', 'utf8')
   const tar = buildTar([
     tarHeader({ name: 'package/package.json', size: content.length }),
     content,
   ])
-  const entries = parseTarGz(zlib.gzipSync(tar))
-  assert.equal(entries.length, 1)
-  assert.equal(entries[0].name, 'package/package.json')
-  assert.equal(tar.toString('utf8', entries[0].start, entries[0].end), '{"a":1}')
+  const archive = parseTarGzArchive(zlib.gzipSync(tar))
+  assert.equal(archive.entries.length, 1)
+  assert.equal(archive.entries[0].name, 'package/package.json')
+  assert.equal(
+    archive.buffer.toString('utf8', archive.entries[0].start, archive.entries[0].end),
+    '{"a":1}',
+  )
 })
 
 test('空缓冲区返回空条目列表', () => {

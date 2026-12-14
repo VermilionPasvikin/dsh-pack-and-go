@@ -66,3 +66,18 @@
 - 未验证：GitHub Actions 云端实际触发运行需推送到远端后在 Actions 页手动 `workflow_dispatch` 确认（按纪律未自动 `git push`）。
 
 **状态**：维护期 AGENTS.md、文档冷热分层、防漂移门禁与上游巡检 Action 全部落地完成。
+
+## 179 · 2026-12-14 · 修复 compat tarball 解压切片哈希并重冻 0.3.0-rc.1 基线
+
+**背景**：巡检发现 `parseTarGz` 返回解压缓冲偏移，但 freeze/check 对未解压 `.tgz` 切片计算 sha256，导致基线逐文件签名无效；同时完成 DSH 0.3.0-rc.1 契约基线冻结。
+
+**变更**
+- `scripts/compat/lib/tar.mjs`：新增 `parseTarGzArchive()` 返回 `{ buffer, entries }`，`parseTarGz()` 复用并保持旧签名。
+- `scripts/compat/freeze-baseline.mjs` / `check-upstream.mjs`：改用解压后 buffer 按条目偏移切片计算文件 sha256。
+- `tests/compat/tar.test.mjs`：覆盖解压缓冲与条目偏移一致性。
+- 新增 `docs/compat/baseline/0.3.0-rc.1.json`（14 个契约包 / 440 文件），保留旧 `0.2.2-rc.5.json`。
+
+**验证**
+- 定向 compat 测试与网络 compat 25/25 通过；`check-upstream` 对新基线返回 `changed:false`。基线冻结后的文档/CI 基线漂移在 devlog 182 统一收敛。
+
+**状态**：兼容工具缺陷已修复，0.3.0-rc.1 基线已冻结。

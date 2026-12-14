@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 
 import { BASELINE_DIR, DEFAULT_CACHE_DIR, WATCH_PACKAGES, isContractFile, resolveWatchVersions } from './config.mjs'
 import { fetchPackument, fetchTarball } from './lib/registry.mjs'
-import { parseTarGz } from './lib/tar.mjs'
+import { parseTarGzArchive } from './lib/tar.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -83,13 +83,13 @@ async function main() {
     const entry = packument.versions?.[version]
     const integrity = entry?.dist?.integrity
     const { path: tgzPath, cached } = await fetchTarball(name, version, cacheDir, integrity)
-    const entries = parseTarGz(readFileSync(tgzPath))
+    const archive = parseTarGzArchive(readFileSync(tgzPath))
     const files = {}
     let count = 0
-    for (const item of entries) {
+    for (const item of archive.entries) {
       if (item.typeflag === '5') continue // 目录
       if (!isContractFile(item.name)) continue
-      const data = readFileSync(tgzPath).subarray(item.start, item.end)
+      const data = archive.buffer.subarray(item.start, item.end)
       files[item.name] = sha256(data)
       count += 1
     }
