@@ -2,7 +2,7 @@
 
 - 日期 / 执行者：2026-12-14 / lead（agent）
 - 关联检出报告：[detect-0.3.0-rc.1.md](detect-0.3.0-rc.1.md)
-- ADR：[ADR-0024](../DECISIONS.md)（DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储）
+- ADR：[ADR-0024](../../DECISIONS.md)（DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储）
 - 目标版本：DSH `0.3.0-rc.1`（本机 `F:\dsh\resources\runtime\cli\bin\dsh.cmd --version`；宿主 Node `24.22.3`）
 - 基线升级：`node scripts/compat/freeze-baseline.mjs --version 0.3.0-rc.1` → 写出 `docs/compat/baseline/0.3.0-rc.1.json`（14 个契约包 / 440 个文件）；旧基线 `0.2.2-rc.5.json` 保留。
 - 复检：`node scripts/compat/check-upstream.mjs --baseline docs/compat/baseline/0.3.0-rc.1.json --target 0.3.0-rc.1` → exit 0 `{"ok":true,"changed":false,"baseline":"0.3.0-rc.1","target":"0.3.0-rc.1"}`。

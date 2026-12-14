@@ -123,3 +123,18 @@
 - `npm run check` 0 漂移 0 死链通过；全量 329/319 pass/0 fail/10 skip；网络 compat 25/25；`check-upstream` 对 0.3.0-rc.1 基线 `changed:false`；`npm pack --dry-run` 43 files；未触发云端 CI（未 push）。
 
 **状态**：DSH 0.3.0-rc.1 适配与收尾完成。
+
+## 183 · 2026-12-14 · 修正 0.3.0-rc.1 修复报告断链与文档口径
+
+**背景**：核验 devlog 179–182 产出时，检出 1 处相对路径断链及 2 处历史/未推送状态的文档口径偏差。
+
+**变更（仅文档，未改源码）**
+- `docs/compat/reports/fix-0.3.0-rc.1.md`：修复 `[ADR-0024](../DECISIONS.md)` 断链为 `../../DECISIONS.md`。
+- `docs/RELEASE.md`：恢复 0.3.2 / 0.3.1 历史发布摘要段落的实际兼容性口径（`>=0.2.0 <0.3.0` / `Node >=22.15`），并注明当前主干的 0.3.0 引擎声明将在下次发版随新版本号发布；`## 0. 前置条件` 保持当前主干基线 `0.3.0-rc.1`。
+- `README.md`：明确 Linux 真实 DSH `0.3.0-rc.1` `host-boot` CI 已配置待推送触发（当前仅 Windows 本地 D4 探针实测通过），避免与未 push 状态矛盾。
+- `docs/INDEX.md`：同步最近变更指针至 183。
+
+**验证**
+- `npm run check` 通过（语法、版本/SPEC/基线一致性与文档链接全绿）；人工核对 `docs/compat/reports/fix-0.3.0-rc.1.md` 相对路径目标 `docs/DECISIONS.md` 存在。
+
+**状态**：文档细节修正完成，工作区干净可推送触发远端三平台 CI 与 `host-boot`。

@@ -38,7 +38,7 @@
 |---|---|
 | Windows 10/11 | ✅ 全链路验证 + CI 通过（POSIX 权限用例按预期跳过） |
 | macOS | ✅ CI 全量通过 + 真实 CDP UI 专项通过 |
-| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 0.3.0-rc.1 宿主 boot 通过 |
+| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 宿主 boot 探针（0.3.0-rc.1 已配置，待推送触发） |
 | WSL / Termux | 🧪 按 Node 运行环境支持（未单独验证） |
 
 要求：**Node.js `^24.22.3 || >=26.13.1`**、装有 DSH 的任意 profile。
@@ -213,7 +213,7 @@ flowchart LR
 node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"
 ```
 
-Linux / macOS CI 全量 0 失败（含 Ubuntu 真实 DSH 0.3.0-rc.1 宿主 boot 探针）；Windows 全量 0 失败（POSIX 权限用例按预期跳过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
+Linux / macOS CI 全量 0 失败（含 Ubuntu 真实 DSH 宿主 boot 探针，0.3.0-rc.1 已配置待推送触发）；Windows 全量 0 失败（POSIX 权限用例按预期跳过；本地 0.3.0-rc.1 宿主探针已通过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
 
 ---
 
