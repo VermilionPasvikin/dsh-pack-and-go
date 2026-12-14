@@ -32,3 +32,23 @@
 - 人工核对文档结构与相对路径链接；下一步通过 `scripts/check.mjs` 做机器自动链接与一致性校验。
 
 **状态**：`AGENTS.md` 与 `UPSTREAM-COMPAT.md` 更新完成；下一步落地 `scripts/check.mjs`。
+
+## 177 · 2026-12-14 · 升级 npm run check 为全量语法与防漂移门禁（scripts/check.mjs）
+
+**背景**：`package.json` 原先手写 60 余个 `node --check` 极易漏掉新增文件，且文档版本号、DSH 基线与 CI 版本号缺乏自动一致性校验。
+
+**变更**
+- 新增 `scripts/check.mjs`（零外部依赖）：
+  1. 自动递归扫描 `src/`、`scripts/`、`tests/` 全部 `.js`/`.mjs` 文件执行 `node --check`（本次覆盖 80 个文件）；
+  2. 校验 `package.json` 版本号与 `README.md` / `docs/RELEASE.md` / `docs/INDEX.md` 一致；
+  3. 校验 `docs/SPEC.md` 标题版本与 `README.md` / `docs/INDEX.md` 一致；
+  4. 校验 `docs/compat/baseline/*.json` 最新基线版本与 `.github/workflows/cross-platform.yml`（`@deepseek-ai/dsh@<ver>`）及 `README.md` / `docs/RELEASE.md` / `docs/INDEX.md` 一致；
+  5. 校验 `AGENTS.md`、`README.md`、`docs/INDEX.md`、`docs/UPSTREAM-COMPAT.md` 中所有本地相对链接无死链（本次检查 56 条）。
+- `package.json`：`scripts.check` 改为 `node scripts/check.mjs`（自动接入现有三平台 GitHub Actions CI）。
+- `docs/INDEX.md`：更新最近变更指针。
+
+**验证**
+- `npm run check` → `[check] OK: 80 个 JS/MJS 语法通过 | 版本 0.3.2 | SPEC v1.9 | DSH 基线 0.2.2-rc.5 | 56 个文档链接有效`（exit 0）。
+- `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"` → **304 项 / 294 通过 / 0 失败 / 10 跳过**。
+
+**状态**：防漂移门禁已落地；下一步新增上游 DSH 契约定时巡检 Action。
