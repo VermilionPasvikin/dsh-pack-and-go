@@ -1,0 +1,62 @@
+name: upstream-watch
+
+# 上游 DSH 契约定时巡检（docs/UPSTREAM-COMPAT.md）：
+# 每周一 02:00 UTC 自动对比当前基线与 npm 上 @deepseek-ai/dsh 最新版本；
+# 一旦 14 个关注契约包出现版本或文件哈希变化（退出码 1），上传 diff 工件并标红预警，
+# 提醒按 docs/UPSTREAM-COMPAT.md §4–§6 执行人工/AI 复核与基线升级。
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: '目标 DSH 版本或 dist-tag（auto / next / latest / 具体版本号）'
+        required: false
+        default: 'auto'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check-upstream:
+    name: check-upstream (${{ inputs.target || 'auto' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.15.0'
+      - name: 检出上游 DSH 契约变化
+        id: check
+        env:
+          TARGET: ${{ inputs.target || 'auto' }}
+        run: |
+          set +e
+          node scripts/compat/check-upstream.mjs --target "$TARGET" > upstream-report.json 2> upstream-check.log
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          cat upstream-check.log
+          cat upstream-report.json
+          if [ "$code" -eq 0 ]; then
+            echo "上游 DSH 与当前基线无契约变化。"
+            exit 0
+          elif [ "$code" -eq 1 ]; then
+            echo "::error::检出到上游 DSH 契约变化！请下载 upstream-check-report 工件，并按 docs/UPSTREAM-COMPAT.md §4–§6 执行核查与回归。"
+            exit 1
+          else
+            echo "::error::上游巡检执行失败（退出码 $code），请检查日志与网络状态。"
+            exit "$code"
+          fi
+      - name: 上传巡检报告工件
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-check-report
+          path: |
+            upstream-report.json
+            upstream-check.log
+          if-no-files-found: ignore

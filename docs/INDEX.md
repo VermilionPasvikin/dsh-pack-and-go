@@ -7,7 +7,7 @@
 - 宿主兼容基线：DSH `0.2.2-rc.5`（五类契约全部兼容，[报告](compat/reports/detect-0.2.2-rc.5.md)）；`engines.dsh`: `>=0.2.0 <0.3.0`。
 - 下一步：无积压工单；DSH 宿主更新时按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行检出-修复-回归流程。
 - 未决项：origin 缺历史 tag `v0.2.2`（本地有，不影响当前发布）。
-- 最近变更：见 [DEVLOG.md](DEVLOG.md) 177。
+- 最近变更：见 [DEVLOG.md](DEVLOG.md) 178。
 
 ## 活文档地图（Active Docs）
 

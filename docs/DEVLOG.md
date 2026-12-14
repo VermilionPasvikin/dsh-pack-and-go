@@ -52,3 +52,17 @@
 - `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"` → **304 项 / 294 通过 / 0 失败 / 10 跳过**。
 
 **状态**：防漂移门禁已落地；下一步新增上游 DSH 契约定时巡检 Action。
+
+## 178 · 2026-12-14 · 新增上游 DSH 契约定时巡检 Action（upstream-watch.yml）
+
+**背景**：插件进入持续维护期且外部用户报障少，DSH 上游升级导致的静默破坏需依靠自动化提前预警。
+
+**变更**
+- 新增 `.github/workflows/upstream-watch.yml`：每周一 02:00 UTC 定时及支持 `workflow_dispatch` 手动传参（`target` 默认 `auto`），复用现有零依赖脚本 `scripts/compat/check-upstream.mjs`，在退出码为 `1`（检出到契约变化）或 `2`（执行错误）时上传 `upstream-report.json` / `upstream-check.log` 工件并输出 `::error::` 告警，引导按 `docs/UPSTREAM-COMPAT.md` §4–§6 处理。
+- `docs/INDEX.md`：更新最近变更指针。
+
+**验证**
+- `npm run check`：通过（80 个 JS/MJS 语法 + 版本/SPEC/基线一致性 + 56 个文档链接全绿）。
+- 未验证：GitHub Actions 云端实际触发运行需推送到远端后在 Actions 页手动 `workflow_dispatch` 确认（按纪律未自动 `git push`）。
+
+**状态**：维护期 AGENTS.md、文档冷热分层、防漂移门禁与上游巡检 Action 全部落地完成。
