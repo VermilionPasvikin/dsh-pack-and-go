@@ -98,25 +98,22 @@
 
 | Job | 平台 | 内容 | 判据 |
 |---|---|---|---|
-| `test` | ubuntu-latest、macos-latest、windows-latest（Node 24.22.3） | `npm run check` + `node --test "tests/unit/**/*.test.mjs"` + `node --test "tests/e2e/**/*.test.mjs"` | 三平台 0 失败（POSIX-only 用例在 Windows 上按既有逻辑 skip 属预期） |
-| `host-boot` | ubuntu-latest（Node 24.22.3） | `npm i -g pnpm@11 @deepseek-ai/dsh@0.3.0-rc.1` → 一次性 `DSH_HOME`（带 `.dsh-e2e-marker`）→ `dsh ci-web --from-default-profile web` → `dsh plugin --profile ci-web add "file:\$GITHUB_WORKSPACE"` → `SELFTEST` 探针启动 | 日志含 `command registered: mover`、`exec route registered: /api/mover/exec`、`DSH-PACK-AND-GO-SELFTEST`；且不含 `pending (waiting for service` |
+| `test` | ubuntu-latest（Node 24.22.3 / 26.x）、macos-latest、windows-latest（Node 24.22.3） | `npm run check` + `unit` / `e2e` / `compat` 全量测试 + `scripts/ci/cross-pack-fixture.mjs`（`npm pack` `.tgz` 脱离源码树 CLI 往返 + 真机生成 `fixture-win32.dshpack` / `fixture-linux.dshpack` 工件） | 全矩阵 0 失败（POSIX-only 用例在 Windows 上按预期 skip）；`.tgz` 白名单无遗漏且外部 CLI 可执行 |
+| `host-boot` | ubuntu-latest（消费 Win 包）、windows-latest（消费 Linux 包）（Node 24.22.3） | `npm i -g pnpm@11 @deepseek-ai/dsh@0.3.0-rc.1` → `scripts/ci/run-host-boot.mjs`（一次性 `DSH_HOME` 安装 `.tgz`，交叉导入对方平台 `.dshpack`，串联执行 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD`） | 命令与 `/api/mover/exec` 已注册，无 `pending` / `*-FAILED` / `CORRUPT_SESSION`；导入会话 `formatStatus:"current"`、`hasProjections:true`、`agentAvailable:true`；`/mover list` 返回 `success`；磁盘事件已改写且 `host` 已剥离、非法文件名/大小写冲突已净化 |
 
 **执行方式**
 
 1. 推送后打开仓库 Actions 页，等待 `cross-platform` 运行结束；
-2. 失败时下载 `host-boot-logs` 工件（含 `boot.log`、`dump.log`），按失败 job 的命令逐条本地复跑；
-3. 三平台全绿 + `host-boot` 通过后，才允许 `npm publish`（见 `docs/RELEASE.md` §2）。
+2. 失败时下载 `host-boot-logs-ubuntu-latest` / `host-boot-logs-windows-latest` 工件（含 `boot.log`、`selftest.log`、`plugin-add.log`、`dump.log`），按下方本地命令复跑；
+3. 全矩阵 + 双平台 `host-boot` 全绿后，才允许 `npm publish`（见 `docs/RELEASE.md` §2）。
 
-**本地等价命令（Linux）**
+**本地等价命令（Windows / Linux / macOS 通用）**
 
 ```bash
 npm run check
-node --test "tests/unit/**/*.test.mjs"
-node --test "tests/e2e/**/*.test.mjs"
-export DSH_HOME="$(mktemp -d)" && printf 'dsh-e2e' > "$DSH_HOME/.dsh-e2e-marker"
-dsh ci-web --from-default-profile web --dump-config
-dsh plugin --profile ci-web add "file:$PWD"
-DSH_PACK_AND_GO_SELFTEST=1 timeout 90 dsh ci-web --no-open --port 0
+node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"
+node scripts/ci/cross-pack-fixture.mjs --out-dir /tmp/ci-pack-out --label local --same-platform
+node scripts/ci/run-host-boot.mjs --tgz /tmp/ci-pack-out --pack /tmp/ci-pack-out/fixture-local.dshpack --expect-source-platform local --log-dir /tmp/host-boot-logs
 ```
 
 **已知限制**：CI 只覆盖 headless 行为（命令注册、exec 路由、目录读取、CLI 往返），

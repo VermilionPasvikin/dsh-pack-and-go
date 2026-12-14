@@ -54,10 +54,11 @@
 ├─ cordis.patch.yml                  # DSH Cordis 插件加载声明
 ├─ locale/ & icon.svg & screenshots.json # 国际化文案与市场展示元数据
 ├─ .github/workflows/
-│  ├─ cross-platform.yml             # 发布闸门：三平台测试 + Ubuntu 真实宿主 boot
+│  ├─ cross-platform.yml             # 发布闸门：三平台（含 Node 26）+ 双平台真实宿主交叉导入 boot
 │  └─ upstream-watch.yml             # 上游 DSH 契约定时/手动巡检
 ├─ scripts/
 │  ├─ check.mjs                      # 零依赖语法检查与文档/CI 防漂移门禁（npm run check）
+│  ├─ ci/                            # 跨平台 .tgz 交付态、迁移夹具与真实宿主 boot 驱动
 │  └─ compat/                        # 宿主跨版本工具链（probe-host / check-upstream / freeze-baseline）
 ├─ src/
 │  ├─ core/                          # 纯 Node 核心（zip、zstd 帧、路径净化、规划、原子提交）

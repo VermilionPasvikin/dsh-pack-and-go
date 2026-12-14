@@ -153,3 +153,21 @@
 - `node --test --experimental-test-isolation=none "tests/unit/host-index.test.mjs" "tests/compat/cli.test.mjs"` 通过；全量套件（含 `DSH_COMPAT_NETWORK=1`）332 项 / 323 通过 / 0 失败 / 9 跳过。
 
 **状态**：宿主自检与路径归一修复完成；下一步落地跨平台 CI 双向工件接力与双宿主 `host-boot`。
+
+## 185 · 2026-12-14 · 升级跨平台 CI 为双宿主双向迁移包接力、tgz 交付态与 Node 26 矩阵
+
+**背景**：原先 `cross-platform.yml` 存在 4 项覆盖盲区：① 未运行 `tests/compat` 且未覆盖 `engines.node` 声明的 Node 26；② 未校验 `npm pack` `.tgz` 脱离源码树的真实安装与 CLI `bin`；③ 缺少「Windows 真机打包 ↔ Linux 真机解包」的跨机工件接力；④ `host-boot` 仅在 Ubuntu 空 `DSH_HOME` 启动并硬等 `timeout 90`，未在 Windows 验证宿主挂载、也未在真实宿主中验证跨平台迁移包导入投影与命令执行。
+
+**变更**
+- 新增 `scripts/ci/cross-pack-fixture.mjs`（零依赖）：执行 `npm pack --pack-destination`、在仓库外临时目录安装 `.tgz` 核验 `files` 白名单/`exports`/CLI `bin` 往返，并在当前 OS 真实文件系统上生成全特征 v4 `.dshpack`（含中文空格目录、`workspace-root/change {cwd, host}`、`working-directory/change`、`deliverables/presented`、`permission/preset: auto`、`origin: 'side'` 连带，以及 POSIX 下的非法字符/保留名/大小写冲突/可执行位/越界软链）。
+- 新增 `scripts/ci/run-host-boot.mjs`（零依赖）：跨平台驱动一次性 `DSH_HOME` 安装 `.tgz`、启动真实 DSH 宿主串联执行 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD`，监测 `SELFTEST-DONE` 后清理整棵子进程树（Windows `taskkill /T /F`），并严格断言无 `pending`/`*-FAILED`/`CORRUPT_SESSION`、导入会话 `formatStatus:"current"` + `hasProjections:true` + `agentAvailable:true`、`/mover list` 执行成功及磁盘事件改写/文件名净化正确（单次耗时从 90s 降至 ~15s）。
+- `.github/workflows/cross-platform.yml`：`test` 矩阵扩为 `ubuntu (Node 24.22.3 + Node 26.x)`、`macos (Node 24.22.3)`、`windows (Node 24.22.3)` 并补跑 `tests/compat` 与 `.tgz` 交付态自检，上传 `win32`/`linux` 夹具包；`host-boot` 扩为 `ubuntu-latest <= win32 pack` 与 `windows-latest <= linux pack` 双向交叉验证矩阵。
+- `docs/TEST-CASES.md`、`AGENTS.md`、`README.md`、`docs/INDEX.md`：同步跨平台 CI 矩阵说明、仓库地图与最近变更指针。
+
+**验证**
+- `npm run check`：`84 个 JS/MJS 语法通过 | 版本 0.3.2 | SPEC v1.10 | DSH 基线 0.3.0-rc.1 | 59 个文档链接有效`。
+- `npm pack --dry-run`：43 files（`scripts/ci/*` 与 `tests/*` 未混入发布包）。
+- 本机真实 Windows DSH `0.3.0-rc.1` 实测 `cross-pack-fixture.mjs` + `run-host-boot.mjs`（同平台重定位包与模拟 Linux 跨平台包两轮）：均在 ~15s 内一次性通过全部 6 项宿主探针与 NTFS 文件名/大小写冲突净化断言。
+- 未验证：GitHub Actions 云端 `ubuntu-latest (Node 24.22.3 / 26.x)`、`macos-latest`、`windows-latest` 实际排队运行结果（按纪律未自动 `git push`）。
+
+**状态**：跨平台 CI 方案 A 全部落地并完成本地真宿主验证，可推送触发云端工作流。
