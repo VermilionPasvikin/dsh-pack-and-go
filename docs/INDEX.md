@@ -2,12 +2,12 @@
 
 ## 当前状态（2026-12-14）
 
-- 生命周期：**功能冻结 · 持续维护阶段**（`dsh-pack-and-go@0.3.2`、SPEC v1.10、包格式 v2）。
-- 已发布状态：npm `0.3.2` 已发布、`v0.3.2` tag 已推、dsh-market 已收录；开发期 M0–M14 全部完成（见 [archive/TASKS-M0-M14.md](archive/TASKS-M0-M14.md)）。
+- 生命周期：**功能冻结 · 持续维护阶段**（`dsh-pack-and-go@0.4.0`、SPEC v1.10、包格式 v2）。
+- 已发布状态：npm `0.3.2` 已发布；`0.4.0` 发布材料就绪（待执行 [RELEASE.md](RELEASE.md) §2–§4 的 `npm publish` 与 `v0.4.0` tag）；`v0.3.2` tag 已推、dsh-market 已收录；开发期 M0–M14 全部完成（见 [archive/TASKS-M0-M14.md](archive/TASKS-M0-M14.md)）。
 - 宿主兼容基线：DSH `0.3.0-rc.1`（五类契约全部兼容，[检出报告](compat/reports/detect-0.3.0-rc.1.md)、[修复记录](compat/reports/fix-0.3.0-rc.1.md)）；`engines.dsh`: `>=0.2.0 <0.4.0`，`engines.node`: `^24.22.3 || >=26.13.1`。
-- 下一步：无积压工单；DSH 宿主更新时按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行检出-修复-回归流程。
+- 下一步：云端 `cross-platform` 首轮双宿主矩阵已全绿（run `49310527234`）；用户执行 npm 发布与 `v0.4.0` tag 推送（步骤见 [RELEASE.md](RELEASE.md)）；DSH 宿主更新时按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行检出-修复-回归流程。
 - 未决项：origin 缺历史 tag `v0.2.2`（本地有，不影响当前发布）。
-- 最近变更：见 [DEVLOG.md](DEVLOG.md) 185。
+- 最近变更：见 [DEVLOG.md](DEVLOG.md) 186。
 
 ## 活文档地图（Active Docs）
 

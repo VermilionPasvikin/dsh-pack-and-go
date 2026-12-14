@@ -1,6 +1,6 @@
 {
   "name": "dsh-pack-and-go",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "type": "module",
   "description": "Cross-platform migration for DSH conversations and workspaces",
   "license": "MIT",

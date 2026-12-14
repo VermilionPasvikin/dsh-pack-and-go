@@ -36,9 +36,9 @@
 
 | 平台 | 状态 |
 |---|---|
-| Windows 10/11 | ✅ 全链路验证 + CI 通过（已配置真实 DSH 0.3.0-rc.1 宿主交叉导入 boot；本地探针已通过） |
+| Windows 10/11 | ✅ 全链路验证 + CI 通过（2026-12-14 云端真实 DSH 0.3.0-rc.1 宿主双向交叉导入 `host-boot` 通过；本地探针已通过） |
 | macOS | ✅ CI 全量通过 + 真实 CDP UI 专项通过 |
-| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 宿主 boot 探针（0.3.0-rc.1 已配置，待推送触发） |
+| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 0.3.0-rc.1 宿主双向交叉导入 `host-boot`（2026-12-14 云端通过） |
 | WSL / Termux | 🧪 按 Node 运行环境支持（未单独验证） |
 
 要求：**Node.js `^24.22.3 || >=26.13.1`**、装有 DSH 的任意 profile。
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add github:VermilionPasvikin/dsh-pack-and-go
 
 重启 DSH 后，侧边栏出现「**迁移对话或工作区**」入口。
 
-**npm（已发布 0.3.2）**
+**npm（已发布 0.4.0）**
 
 ```bash
 dsh plugin --profile desktop add dsh-pack-and-go
@@ -75,12 +75,14 @@ dsh plugin --profile desktop add dsh-pack-and-go
 
 ```bash
 dsh plugin --profile <profile> add /path/to/dsh-pack-and-go
-dsh plugin --profile <profile> add ./dsh-pack-and-go-0.3.2.tgz
+dsh plugin --profile <profile> add ./dsh-pack-and-go-0.4.0.tgz
 ```
 
 也可以在 DSH 插件管理页添加本地路径，或直接输入 npm / GitHub 坐标。安装后侧边栏出现「**迁移对话或工作区**」入口。
 
 > 兼容性：DSH `>=0.2.0 <0.4.0`（当前 0.3.0-rc.1 已验证，2026-12-14 检出报告见 [`docs/compat/reports/detect-0.3.0-rc.1.md`](docs/compat/reports/detect-0.3.0-rc.1.md)，修复记录见 [`docs/compat/reports/fix-0.3.0-rc.1.md`](docs/compat/reports/fix-0.3.0-rc.1.md)）；Node.js `^24.22.3 || >=26.13.1`。
+>
+> 0.4.0 行为变更（ADR-0024）：适配 DSH 0.3.0-rc.1（`engines.dsh >=0.2.0 <0.4.0`），Node 要求提升至 `^24.22.3 || >=26.13.1`；双事件改写 `working-directory/change` / `workspace-root/change` 并剥离远端 `data.host`；`origin=side` 随父导出、`rewind` 不自动连带旧父；SQLite 托管会话置灰/拒绝导出与覆盖；并修复 tarball 哈希、会话标题 `session/title`、工作区路径大小写、进度条 TDZ 与宿主自检探针。
 >
 > 0.3.2 行为变更（ADR-0022 / ADR-0023）：预览的目标路径与冲突与真实导入一致；`manifest.source.machineName` 默认写入（`--no-machine-name` 关闭）；诊断日志默认关闭（`DSH_PACK_AND_GO_DEBUG=1` 开启）；尺寸估算显示「正在估算」；会话标题只读文件头部（不再整文件解压）。
 >
@@ -210,16 +212,16 @@ flowchart LR
 ## 🧪 测试
 
 ```bash
-node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"
+node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"
 ```
 
-Linux / macOS / Windows（含 Node 24.22.3 与 Node 26）CI 覆盖全量单测、E2E、compat 与 `.tgz` 脱离源码树交付态校验，并在 Ubuntu 与 Windows 双向交叉运行真实 DSH 0.3.0-rc.1 宿主 `host-boot` 探针（已配置待推送触发；Windows 本地宿主全链路探针已通过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
+Linux / macOS / Windows（含 Node 24.22.3 与 Node 26）CI 覆盖全量单测、E2E、compat 与 `.tgz` 脱离源码树交付态校验，并在 Ubuntu 与 Windows 双向交叉运行真实 DSH 0.3.0-rc.1 宿主 `host-boot` 探针（2026-12-14 云端 CI run `49310527234` 全绿；Windows 本地宿主全链路探针已通过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
 
 ---
 
 ## 🗺️ 状态与限制
 
-- 版本 `0.3.2`（SPEC v1.10）；发布渠道：npm（`0.3.2` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
+- 版本 `0.4.0`（SPEC v1.10）；发布渠道：npm（`0.4.0` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
 - Web UI 长任务支持阶段进度条与尽力而为的取消（任务注册表 + 500 ms 轮询，ADR-0021）；CLI 维持同步执行；
 - 三平台自动化 CI（Windows / macOS / Linux + Ubuntu 真实宿主 boot）已作为发布闸门就绪；
 - 已打开会话的回滚/迁移位置显示需要重启 DSH（DSH 未提供会话 reload API）。

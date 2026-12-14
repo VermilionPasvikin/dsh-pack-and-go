@@ -171,3 +171,19 @@
 - 未验证：GitHub Actions 云端 `ubuntu-latest (Node 24.22.3 / 26.x)`、`macos-latest`、`windows-latest` 实际排队运行结果（按纪律未自动 `git push`）。
 
 **状态**：跨平台 CI 方案 A 全部落地并完成本地真宿主验证，可推送触发云端工作流。
+
+## 186 · 2026-12-14 · 准备 0.4.0 npm 发布（版本与发布文档联动）
+
+**背景**：DSH 0.3.0-rc.1 适配、工作目录/origin/SQLite 边界与跨平台 CI 已落地并推送（devlog 179–185），准备下一版 npm 发布。
+
+**变更**
+- `package.json`：版本 `0.3.2` → `0.4.0`（DSH 0.3.0 适配 + Node 引擎最低要求提升，按 0.x 语义化升 minor）。
+- `README.md`：安装/本地 `.tgz`/状态区版本号与 0.4.0 行为变更说明；测试命令补上 `tests/compat`。
+- `docs/RELEASE.md`：标题、§0.1 本次发布要点、历史发布摘要、前置版本、unpublish/deprecate、tag 与 engines 说明升级至 0.4.0。
+- `docs/INDEX.md`：版本与发布状态、下一步同步；`docs/DESIGN.md`/`docs/TEST-CASES.md` 状态与 CI 小节口径同步。
+
+**验证**
+- `npm run check` 通过（84 个 JS/MJS、版本 0.4.0、SPEC v1.10、基线 0.3.0-rc.1、61 个文档链接）；全量测试 332 项 / 322 通过 / 0 失败 / 10 跳过（`DSH_COMPAT_NETWORK=1` 时 323 通过 / 9 跳过；网络 compat 25/25）；`npm pack --dry-run` 43 files；实际产物 `dsh-pack-and-go-0.4.0.tgz`（189262 bytes，sha256 `3AED78CBF96FBFB8EC65D4744F962E1CA9843AB1B3199735AF0D8E725538A5B0`）。
+- 云端 `cross-platform` run `49310527234`（a5deee1）全绿：`test` 4 个矩阵（Ubuntu Node 24.22.3/26.x、macOS、Windows）+ `host-boot` 双向（Ubuntu <= win32 pack、Windows <= linux pack）全部 success；本地 npm `whoami` 返回 E401（需用户登录后执行 publish）。
+
+**状态**：0.4.0 发布材料就绪，待用户 `npm publish` 与 `v0.4.0` tag。

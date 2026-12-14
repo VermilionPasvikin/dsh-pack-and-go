@@ -92,7 +92,7 @@
 | P-09 | 状态事件 cwd（ADR-0017） | Windows 源包含 `working-directory/change`（源根内 + 源根外）→ POSIX 目标导入 | 事件 cwd 映射为目标绝对路径（源根外回落目标根）；同平台字节不变；会话在目标端可完成投影 | 单测 + 集成 | 全平台（模拟） | ✅ 2026-11-12 macOS：单测 + 一次性 DSH_HOME headless 复验（projection 通过） |
 | P-10 | `workspace-root/change` 双事件与重定位（v1.10，ADR-0024） | 导入含 `workspace-root/change {cwd, host}` 的会话：跨平台、同平台换目录、同平台同目录 | 重定位时两种事件 cwd 均改写；新事件 `data.host` 一律剥离（cwd 未变也剥离）；同平台同目录字节不变；`repair` 保留 `host` | 单测 | 全平台（模拟） | ✅ `session-rewrite` 测试（DEVLOG 181） |
 
-### 3.1 跨平台 CI（0.3.2 起的发布闸门）
+### 3.1 跨平台 CI（0.4.0 起的发布闸门）
 
 自动化位置：`.github/workflows/cross-platform.yml`（push main / PR / 手动触发）。
 
