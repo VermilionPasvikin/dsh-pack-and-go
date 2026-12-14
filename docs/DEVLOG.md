@@ -18,3 +18,17 @@
 - `git status -s` 核对文件重命名与改动仅限文档；无源码变更。
 
 **状态**：文档冷热分层与瘦身完成；下一步重写 `AGENTS.md` 并修补 `UPSTREAM-COMPAT.md`。
+
+## 176 · 2026-12-14 · 重写 AGENTS.md（维护期路由版）并修补 UPSTREAM-COMPAT.md
+
+**背景**：项目进入功能冻结后的持续维护期，旧 `AGENTS.md` 基于 0→1 线性 WBS 刷任务模式，缺少维护场景路由、联动修改检查清单与完整验证速查；`UPSTREAM-COMPAT.md` 亦存在与 M14 跨平台 CI 脱节的旧表述。
+
+**变更（仅文档，未改代码）**
+- `AGENTS.md`：重写为完全自包含的维护期总入口——声明功能冻结与三大兼容契约（包格式 v2、既有接口/错误码兼容、零外部依赖）；用「4 类触发场景路由表」替代固定通读与 WBS 循环；新增「联动修改不变量表（Coupled-Change Matrix）」；补齐完整仓库地图与 `docs/archive/` 只读规则；浓缩标准验证命令、Node 24 glob 引号/沙箱参数与全部诊断/探针环境变量表。
+- `docs/UPSTREAM-COMPAT.md`：§5.1 基线升级动作补上同步 `.github/workflows/cross-platform.yml` 与 `README.md`/`INDEX.md`；§8 更新 CI 集成说明。
+- `docs/INDEX.md`：同步最近变更指针。
+
+**验证**
+- 人工核对文档结构与相对路径链接；下一步通过 `scripts/check.mjs` 做机器自动链接与一致性校验。
+
+**状态**：`AGENTS.md` 与 `UPSTREAM-COMPAT.md` 更新完成；下一步落地 `scripts/check.mjs`。

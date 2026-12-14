@@ -256,7 +256,7 @@ DSH 升级（尤其 nightly 渠道自动更新）可能破坏这些契约，且�
 node scripts/compat/freeze-baseline.mjs --version <新DSH版本>
 ```
 
-并同步：`package.json` 的 `engines.dsh` 上限（如需）→ `docs/RELEASE.md` 验证版本 → 发布新插件版本。
+并同步：`.github/workflows/cross-platform.yml` 中的 `@deepseek-ai/dsh@<新DSH版本>` → `package.json` 的 `engines.dsh` 上限（如需）→ `README.md` 与 `docs/RELEASE.md` 验证版本 → `docs/INDEX.md` 基线状态 → 发布新插件版本（运行 `npm run check` 验证一致性）。
 
 ### 5.2 源码对照方法（每次修复必用）
 
@@ -395,7 +395,7 @@ node --test --experimental-test-isolation=none "tests/e2e/cli.test.mjs"
 - **abbreviated metadata**：脚本用 `application/vnd.npm.install-v1+json`，字段比完整 packument 少；
   若未来需要完整元数据（如 readme/时间），在 `lib/registry.mjs` 调整 Accept 头。
 - **探针依赖真实 dsh CLI**：无 CLI 环境跳过 R4（标注「未验证」），不得假装通过。
-- **CI 未配置**：本流程是手动 runbook（ADR-0018）；如需自动化，再议 GitHub Actions 定时检出。
+- **CI 集成**：发布闸门由 `.github/workflows/cross-platform.yml` 执行（三平台测试 + Ubuntu 真实宿主 boot 探针）；上游契约差异巡检由 `.github/workflows/upstream-watch.yml` 每周定时（及手动触发）运行 `check-upstream.mjs` 预警，发现变化后仍按本手册 §4–§6 人工/AI 复核并完成基线升级。
 - **沙箱限制**：受限环境 `node --test` 需 `--experimental-test-isolation=none`；脚本本身无子进程依赖，
   但 `probe-host` 探测 dsh CLI 需要允许 spawn（受限环境会得到退出码 2 与 hint，属预期）。
 

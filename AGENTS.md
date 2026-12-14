@@ -1,109 +1,122 @@
-# 项目纪律（dsh-pack-and-go）
+# 项目维护纪律与自动化地图（dsh-pack-and-go）
 
-> 本文件是**入口**，不是全部内容。全局纪律见 `~/.dsh/AGENTS.md`（自动加载），本文件只补充项目特定规则；两者冲突时取更严格者。
+> 本文件是面向 AI 与维护者的**自包含总入口（规则 + 路由 + 索引）**，不依赖外部 `~/.dsh/AGENTS.md` 即可独立生效。
 
-## 0. 开工前必读（上下文不可靠）
+## 0. 项目定位与硬红线
 
-聊天记录不是事实来源。每次新会话或新任务，按顺序读：
+- **项目**：`dsh-pack-and-go` —— 跨平台 DSH Cordis 插件（Host + Client + 独立 CLI），把 DSH 的「对话 + 工作区」打包为 `.dshpack` 并在任意平台 DSH 间恢复。
+- **生命周期**：**功能冻结 · 持续维护阶段**。默认不新增功能；维护工作聚焦于 DSH 宿主升级适配、缺陷与安全修复、跨平台稳定性及文档同步。
+- **三大维护期兼容契约**（无 ADR 禁止破坏）：
+  1. **包格式兼容**：`SCHEMA_VERSION = 2` 向后兼容，历史版本（0.2.x / 0.3.x）导出的 `.dshpack` 必须始终可被新版导入；
+  2. **接口兼容**：CLI 既有命令与选项、`/api/mover/exec` 既有 `action`、错误码 `E_*` 只增不删不改义；
+  3. **零外部依赖**：仅使用 Node.js 内置 API（`engines.node >= 22.15`），不引入第三方运行时依赖。
+- **绝对禁止**：
+  - **绝不读写用户真实 `~/.dsh` 下的产品数据与凭据**（`sessions/`、`storages/`、`attachments/`、`profiles/`、`.credentials.yaml`），绝不把真实用户数据写进仓库、日志或测试；
+  - 绝不为了“跑通”而跳过校验、静默吞错误或删除用户文件；
+  - 绝不在无 ADR 的情况下修改已冻结的需求规格或包格式。
 
-1. `docs/INDEX.md` —— 当前阶段、下一步、未决项
-2. `docs/TASKS.md` —— 当前任务与下一个任务（唯一任务来源）
-3. `docs/DEVLOG.md` 最近 3 条 —— 刚刚发生了什么
-4. 本次任务涉及的 `docs/SPEC.md` 章节；写代码前再读 `docs/DESIGN.md`
-5. 涉及取舍时查 `docs/DECISIONS.md`
+## 1. 进场必读与维护任务路由（Trigger → Runbook）
 
-发现文档与代码不一致：以代码与 git 历史为准，并立即修正文档（单独提交）。
+聊天记录不是事实来源。每次新会话只先读两份轻量文档：
 
-## 1. 项目事实
+1. [docs/INDEX.md](docs/INDEX.md) —— 当前版本、宿主兼容基线、下一步与未决项
+2. [docs/DEVLOG.md](docs/DEVLOG.md) 最近 2 条 —— 刚刚发生了什么
 
-- 名称：dsh-pack-and-go（暂名）；形态：DSH Cordis 插件（Host + Client），跨平台。
-- 目标：任意平台 DSH 之间打包/导入「对话 + 工作区」。
-- 规格：当前规格见 `docs/SPEC.md`（冻结后经 ADR 升版）。
+随后按**触发场景**路由，只加载本次任务需要的文档，避免无谓通读全库：
 
-## 2. 文档导航
+| 触发场景 | 必读文档 | 标准动作流 |
+|---|---|---|
+| **A. DSH 宿主升级巡检 / 升级后异常** | [docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) | 跑 D0–D5 检出 → 写 `docs/compat/reports/detect-<ver>.md` → 如破坏按 §5 决策树适配 → 跑 R1–R6 回归 → `freeze-baseline` 升级基线并完成 §2 联动同步 |
+| **B. Bug / 边界缺陷修复** | [docs/DESIGN.md](docs/DESIGN.md) 对应节 + [docs/TEST-CASES.md](docs/TEST-CASES.md) | 在一次性 `DSH_HOME` 最小复现 → **先补失败自动化测试** → 最小代码修复（不顺手重构）→ 全量回归 → 视需补录用例 |
+| **C. 版本发布与渠道同步** | [docs/RELEASE.md](docs/RELEASE.md) | 跑 `npm run check` + 全量测试 + `npm pack --dry-run` → push 等 `.github/workflows/cross-platform.yml` 三平台与 `host-boot` 全绿 → 用户执行 `npm publish` 与 tag 推送 |
+| **D. 破例改需求 / 兼容策略取舍** | [docs/DECISIONS.md](docs/DECISIONS.md) + [docs/SPEC.md](docs/SPEC.md) | 先与用户确认 → 在 `DECISIONS.md` 追加 ADR 并更新顶部速查索引 → 升版 `SPEC.md` → 再实现 |
 
-| 要查什么 | 去哪个文档 |
+发现文档与代码不一致：以代码与 git 历史为准，并单独提交修正文档。
+
+## 2. 联动修改不变量表（Coupled-Change Matrix）
+
+修改左侧项时，**必须**同步检查右侧全部关联文件，防止文档、配置与 CI 漂移：
+
+| 变更动作 | 必须同步的位置 |
 |---|---|
-| 需求、范围、验收标准 | `docs/SPEC.md` |
-| 决策、备选方案、后果 | `docs/DECISIONS.md` |
-| 技术设计、模块、接口 | `docs/DESIGN.md` |
-| 开发日志、验证记录 | `docs/DEVLOG.md` |
-| 当前状态、下一步、未决项 | `docs/INDEX.md` |
-| **任务分解与下一个任务** | **`docs/TASKS.md`** |
-| **DSH 宿主更新后的检出-修复-回归流程** | **`docs/UPSTREAM-COMPAT.md`**（宿主升级/用户报升级后异常时必读） |
+| **升级 DSH 验证基线版本** | ① `docs/compat/baseline/<ver>.json`（`freeze-baseline.mjs`） ② [.github/workflows/cross-platform.yml](.github/workflows/cross-platform.yml) 中的 `@deepseek-ai/dsh@<ver>` ③ [package.json](package.json) `engines.dsh`（若跨范围） ④ [README.md](README.md) 与 [docs/RELEASE.md](docs/RELEASE.md) 的已验证版本 ⑤ `docs/compat/reports/detect-<ver>.md` ⑥ [docs/INDEX.md](docs/INDEX.md) |
+| **发布插件新版本** | ① [package.json](package.json) `version` ② [docs/RELEASE.md](docs/RELEASE.md) ③ [README.md](README.md) 版本号 ④ [docs/INDEX.md](docs/INDEX.md) 当前状态 |
+| **增删源码或测试文件** | ① 运行 `npm run check` 确认新文件被自动语法检查覆盖 ② 运行 `npm pack --dry-run` 确认 [package.json](package.json) `files` 白名单无遗漏或误打 |
+| **新增/变更 DSH 服务或存储格式依赖** | ① [docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) §2 ② [scripts/compat/config.mjs](scripts/compat/config.mjs) `WATCH_PACKAGES` ③ [docs/DESIGN.md](docs/DESIGN.md) §4 ④ 重新 `freeze-baseline` |
 
-## 3. 提交纪律
-
-- **每个逻辑变更一个 commit**；功能、重构、文档不混在同一次提交。
-- **提交前**在 `docs/DEVLOG.md` 追加一条（编号递增），提交信息末尾写 `(devlog NNN)`。
-- 提交信息：`<type>: <中文摘要>`，type ∈ feat/fix/docs/chore/refactor/test。
-- 不擅自 `push`、不 force-push、不改写已提交历史。
-- 重大取舍先写 ADR（`docs/DECISIONS.md`），再实现。
-
-## 4. 开发纪律
-
-- 先读后改：相关 SPEC 节 + DESIGN + 现有代码；不凭记忆改接口。
-- 最小改动；不顺手重构；范围外问题记入 DEVLOG，不顺手修。
-- 用证据验收：写清命令与真实输出；未验证必须标注“未验证”。
-- 不新增依赖；确需新增时先写 ADR（理由 + 替代方案 + 影响）。
-- 核心逻辑必须有单元测试；E2E 只用一次性 `DSH_HOME`（`%TEMP%` 下带标记的目录），**绝不读写真实 `~/.dsh` 数据**。
-- **宿主跨版本维护**：本机 DSH 升级后、或用户报告「升级 DSH 后插件异常」时，先按 `docs/UPSTREAM-COMPAT.md` §4 执行检出（D0–D5）；需要修复时按 §5 决策树；修复后必须走 §6 回归（R1–R6）并升级基线（freeze-baseline）。任何新增 DSH 依赖都要同步更新该文档 §2 与 `scripts/compat/config.mjs` 的 `WATCH_PACKAGES`。
-- 临时文件放 `%TEMP%`；不删除用户数据。
-
-## 5. 目录结构
+## 3. 仓库地图与文档导航
 
 ```
 .
-├─ AGENTS.md           # 本文件：纪律与导航
-├─ README.md           # 项目简介
-├─ docs/
-│  ├─ INDEX.md         # 当前状态 + 文档地图
-│  ├─ SPEC.md          # 需求规格（v1.0，已冻结）
-│  ├─ DESIGN.md        # 技术设计
-│  ├─ DECISIONS.md     # ADR（只追加）
-│  ├─ TASKS.md         # 项目分解与任务清单（唯一任务来源）
-│  └─ DEVLOG.md        # 开发日志（只追加）
-├─ src/                # 实现（core / host / client / cli）
-└─ tests/              # 单元与 E2E
+├─ AGENTS.md                         # 本文件：维护纪律、路由表与验证速查
+├─ README.md                         # 用户安装、Web UI / CLI 用法与包协议简介
+├─ package.json                      # 唯一版本号真源、engines、bundle/client 声明
+├─ cordis.patch.yml                  # DSH Cordis 插件加载声明
+├─ locale/ & icon.svg & screenshots.json # 国际化文案与市场展示元数据
+├─ .github/workflows/
+│  ├─ cross-platform.yml             # 发布闸门：三平台测试 + Ubuntu 真实宿主 boot
+│  └─ upstream-watch.yml             # 上游 DSH 契约定时/手动巡检
+├─ scripts/
+│  ├─ check.mjs                      # 零依赖语法检查与文档/CI 防漂移门禁（npm run check）
+│  └─ compat/                        # 宿主跨版本工具链（probe-host / check-upstream / freeze-baseline）
+├─ src/
+│  ├─ core/                          # 纯 Node 核心（zip、zstd 帧、路径净化、规划、原子提交）
+│  ├─ host/                          # Cordis Host 服务（catalog、commands、exec-route、task-registry）
+│  ├─ client/                        # Web UI 单文件组件（sidebar.footer.action + shell.overlay）
+│  └─ cli/                           # 独立 CLI（export / import / repair）
+├─ tests/
+│  ├─ unit/                          # core 与 host 单元测试
+│  ├─ e2e/                           # 一次性 DSH_HOME 端到端与 CDP 脚本
+│  └─ compat/                        # 跨版本维护脚本测试
+└─ docs/
+   ├─ INDEX.md                       # 唯一原地更新的状态面板与文档地图
+   ├─ UPSTREAM-COMPAT.md             # DSH 宿主升级检出-修复-回归手册
+   ├─ RELEASE.md                     # 发布与回滚手册（npm / dsh-market）
+   ├─ SPEC.md                        # 需求规格与 .dshpack v2 契约（已冻结）
+   ├─ DESIGN.md                      # 现行技术设计与导入/导出行为决策树
+   ├─ DECISIONS.md                   # ADR 决策记录（顶部含速查索引，只追加）
+   ├─ TEST-CASES.md                  # 黑盒用例与跨平台 CI 矩阵
+   ├─ DEVLOG.md                      # 维护期开发日志（只追加，编号递增）
+   ├─ TASKS.md                       # 维护期活跃工单池（仅跨会话多步专项使用）
+   ├─ compat/                        # DSH 契约基线快照（baseline/）与检出报告（reports/）
+   └─ archive/                       # 只读历史封存区（开发期过程稿与旧卷，默认不读不改）
 ```
 
-## 6. 禁止
+> **归档区规则**：`docs/archive/` 存放开发期（0.1.0–0.3.2）的历史过程稿、旧卷日志与已完成 WBS，**不代表现行实现**。除追溯历史原因外，AI 默认不读取、绝不修改其中文件。
 
-- 把真实 `~/.dsh`、用户会话、凭据写进仓库、日志或测试。
-- 为了“跑通”而跳过校验、静默吞错误、删除用户文件。
-- 在无 ADR 的情况下改变已冻结的需求或包格式。
+## 4. 提交、DEVLOG 与工单纪律
 
-## 7. 任务接续（每完成一个任务后自动取下一个）
+- **原子提交**：每个逻辑变更一个 commit；功能修复、重构、文档、CI 配置不混在同一次提交。
+- **DEVLOG 先行**：提交前在 [docs/DEVLOG.md](docs/DEVLOG.md) 追加一条（编号递增），提交信息格式 `<type>: <中文摘要> (devlog NNN)`，`type ∈ {feat, fix, docs, chore, refactor, test, ci}`。
+- **禁止擅自推送**：不擅自 `git push`、不 force-push、不改写已提交历史。
+- **维护闭环 vs 多步工单**：
+  - 单次可闭环的维护动作（例行巡检、小缺陷修复、文档更新）直接走「复现/验证 → DEVLOG → commit」，无需在 `docs/TASKS.md` 建里程碑；
+  - 仅当遇到跨会话、多步骤的大维护专项（如 DSH 大版本破坏性升级）时，在 [docs/TASKS.md](docs/TASKS.md) 登记工单并按序推进，每完成一项同步更新状态、DEVLOG 与 commit。
 
-唯一任务来源：`docs/TASKS.md`。每完成一个任务，按顺序执行：
+## 5. 测试优先：验证命令、沙箱陷阱与诊断开关速查
 
-1. 在 `TASKS.md` 把该任务标记 `✅` 并填完成日期；
-2. 在 `DEVLOG.md` 追加一条（编号递增）；
-3. 提交一次（信息末尾带 `(devlog NNN)`）；
-4. **取下一个任务**：按“里程碑编号 → 任务编号”升序扫描，跳过 `✅/➖/⛔`，取第一个“前置任务全为 `✅`”的 `⬜`；
-5. 当前里程碑全部 `✅` 时：先执行该里程碑的 DoD 验收（`TASKS.md` §1 表），通过后再进入下一里程碑；
-6. 开始前复述三件事：任务 ID、要做什么、验收方式。
+**原则**：每次修改完成后先自己尽最大努力自动验证，**不要**未自测就请用户复测；仅把无法自动化的最后一公里（视觉观感、Electron 桌面端交互）留给人工，并附最小复现步骤与明确确认项。未验证项必须显式标注「未验证」。
 
-没有可执行任务时：报告阻塞原因并停止，**不自行扩大范围**。任务范围或顺序需要变化时，先写 ADR 再改 `TASKS.md`。
+### 标准验证命令（仓库根目录执行）
 
-## 8. 测试优先：先自己验证，再请人复测
+| 用途 | 命令 | 说明 / 陷阱 |
+|---|---|---|
+| 语法 + 文档/CI 防漂移门禁 | `npm run check` | 运行 `scripts/check.mjs`，自动校验全量 JS/MJS 语法、版本与基线一致性、核心文档互链 |
+| 全量单测 + E2E + 兼容测试 | `node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"` | **Node 24 下 glob 必须加引号**；受限沙箱（禁子进程 spawn）加 `--experimental-test-isolation=none` |
+| 联网验证上游兼容脚本 | `DSH_COMPAT_NETWORK=1 node --test --experimental-test-isolation=none "tests/compat/**/*.test.mjs"` | 需网络可达 `registry.npmjs.org` |
+| 宿主版本探测 / 上游检出 / 冻结基线 | `node scripts/compat/probe-host.mjs`<br>`node scripts/compat/check-upstream.mjs --target auto`<br>`node scripts/compat/freeze-baseline.mjs --version <ver>` | 退出码：`check-upstream` `0=无变化 / 1=检出变化 / 2=错误`；`probe-host` / `freeze-baseline` `0=成功 / 2=错误` |
+| CLI 一次性往返与会话修复预演 | `node src/cli/index.js export\|import\|repair --home <临时HOME> ...` | `repair` 支持 `--dry-run` 与 `--session <id>` |
+| 发布包清单预检 | `npm pack --dry-run` | 核对 `files` 白名单与包体积，不残留 `.tgz` |
 
-**原则**：每次修复/功能完成后，先自己尽最大努力验证，**不要**在未自测的情况下直接请用户重测。
-用户只做“自测无法覆盖”的最后一公里（例如只能人工判断的视觉/交互观感）。
+### 诊断与宿主探针环境变量
 
-按以下顺序尝试（能走通就不停下）：
+- **生产诊断门控**（默认静默，排障时开启）：Host 侧 `DSH_PACK_AND_GO_DEBUG=1`（写 `%TEMP%/mover-debug.log`）；浏览器控制台 `window.__DSH_PACK_AND_GO_DEBUG__ = true`。
+- **宿主启动探针**（仅在一次性 `DSH_HOME` 中使用，详见 `docs/UPSTREAM-COMPAT.md` §4 D4）：
+  - `DSH_PACK_AND_GO_SELFTEST=1`（必开，`apply()` 与 catalog 读取）
+  - 可组合：`DSH_PACK_AND_GO_SELFTEST_LIST=1` / `_FOLLOW=1` / `_CMD=1` / `_REBUILD=1` / `_EXPORT=1` / `_IMPORT=1`（配合 `_PACK` 与 `_TARGET`）。
+- **无头浏览器验证**：优先 Chrome/Edge CDP（`--headless=new --remote-debugging-port=9222` + Node 内置 `WebSocket`，参考 `tests/e2e/cdp/*.mjs`）。
 
-1. **纯逻辑/核心**：`node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"`；新增场景先补自动化测试。
-2. **CLI 路线**：用一次性 `DSH_HOME`（`%TEMP%` 下带 `.dsh-e2e-marker`）跑
-   `node src/cli/index.js export/import`，校验导出包、导入结果、会话文件、workspace 登记。
-3. **Host 自检**：用插件内置的 `DSH_PACK_AND_GO_SELFTEST*` 环境变量验证命令/exec 路由与真实 DSH 服务交互。
-4. **无头浏览器**：优先用 **Chrome/Edge 的 CDP**（`--headless=new --remote-debugging-port=9222` +
-   Node 内置 `WebSocket`）驱动页面：导航、`Runtime.evaluate` 点击/取值、`Page.captureScreenshot` 截图；
-   或 `npx playwright`（网络可用时）。截图与 DOM 文本作为证据。
-5. 以上都不可行时，才把**最小复现步骤 + 已排除的假设 + 期望现象**交给用户，明确说“哪一步需要人工”。
+### 一次性测试工作区约定
 
-**测试工作区**：在 `%TEMP%\dsh-pack-and-go-e2e-<随机>` 下创建（带 `.dsh-e2e-marker`），用于存放
-导出包、日志、截图、临时 home；测试结束保留证据、不删除。**禁止**对真实 `~/.dsh` 做清空/导入验证。
-
-**证据要求**：每个用例的“通过”必须附可复查证据（命令输出、JSON 断言、日志片段、截图路径）；
-无法自动化时在计划文档里标注“人工”，并给出精确步骤。
+- 统一建在 `%TEMP%\dsh-pack-and-go-e2e-<随机>`（POSIX 为 `/tmp/dsh-pack-and-go-e2e-<随机>`），目录内写入 `.dsh-e2e-marker` 标记文件；
+- 验收必须附可复查证据（命令与真实输出、JSON 断言、日志片段或截图路径）；测试产物保留在临时目录供复查，不污染仓库，**绝不触碰真实 `~/.dsh`**。
