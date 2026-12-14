@@ -4,6 +4,38 @@
 > 格式：背景 / 选项 / 决定 / 后果 / 关联。
 > 需求变更必须先有新 ADR；包格式变更同样适用。
 
+## 速查索引
+
+| 编号 | 主题 | 状态 | 影响范围 |
+|---|---|---|---|
+| ADR-0001 | 平台支持矩阵与迁移方向 | Accepted | 全局 |
+| ADR-0002 | 选择模型：工作区 → 对话树 | Accepted | Client UI |
+| ADR-0003 | 符号链接与权限位策略 | Accepted（权限位由 ADR-0016 扩展） | `core/scan`、`core/workspaces` |
+| ADR-0004 | CLI 入口 | Accepted（形态由 ADR-0009 拍板） | `src/cli` |
+| ADR-0005 | 会话头 cwd 改写 | Accepted（事件由 ADR-0017 扩展） | `core/session-rewrite` |
+| ADR-0006 | 导入冲突与默认值 | Accepted（落点/冲突由 ADR-0013/0014 修订） | 导入流程 |
+| ADR-0007 | 会话日志改写策略（方案 A + C 兜底） | Accepted | `core/session-rewrite`、`host/rebuild` |
+| ADR-0008 | UI→Host 通信方式（`mover` 命令） | Accepted（主通道由 ADR-0011 接管，保留作兜底） | `host/commands`、`client` |
+| ADR-0009 | CLI 入口形态（独立 `dsh-pack-and-go`） | Accepted | `src/cli/index.js` |
+| ADR-0010 | 导入文件选择器：Exact Fetch 上传通道 | **Rejected** | — |
+| ADR-0011 | 操作入口改为 Exact Fetch 路由（`/api/mover/exec`） | Accepted | `host/exec-route`、`client` |
+| ADR-0012 | 预检默认执行 | Accepted（`--no-preflight` 可关，见 SPEC v1.8） | `host/commands`、`core/preflight` |
+| ADR-0013 | 导入模式：强制指定目录 + 跳过/覆盖 | Accepted | 导入流程、`client` |
+| ADR-0014 | 导入行为决策：迁移覆盖 + 边界规则 | Accepted | `core/import-pack`、`host/commands` |
+| ADR-0015 | 导出支持「仅工作区」模式 | Accepted | `host/commands`、`cli`、`client` |
+| ADR-0016 | 全权限位保真（B1 文件 + B2 目录两阶段） | Accepted | `core/workspaces`、`core/zip-*` |
+| ADR-0017 | 跨平台改写 `working-directory/change` cwd | Accepted | `core/session-rewrite` |
+| ADR-0017 补充 | 重定位改写 `deliverables/presented` + `tool.meta.cwd` + `repair` | Accepted | `core/session-rewrite`、`cli` |
+| ADR-0017 补充二 | 导入/`repair` 归一化 `auto` 权限预设 | Accepted | `core/session-rewrite`、`cli` |
+| ADR-0018 | 建立宿主跨版本维护闭环 | Accepted | `scripts/compat/`、`docs/UPSTREAM-COMPAT.md` |
+| ADR-0019 | 导入规划先行（四步判据）与原子提交 | Accepted | `core/plan-import`、`core/apply-import` |
+| ADR-0020 | 导入路径安全与跨平台转换闭环 | Accepted | `core/workspaces`、`core/scan` |
+| ADR-0021 | 长任务异步化、真实进度与取消（取代 T9.2/T9.4 旧决定） | Accepted | `host/task-registry`、`exec-route`、`client` |
+| ADR-0022 | 预览真实性：机器名、真实落点与附件冲突 | Accepted | `host/commands`、`core/manifest`、`client` |
+| ADR-0023 | 实现口径收敛：删除零引用实现、统一工作区标题规则 | Accepted | `core/workspace-title`、`host/register`、`cli` |
+
+---
+
 ## ADR-0001 · 平台支持矩阵与迁移方向（2026-11-10，Accepted）
 
 **背景**：需求方要求“所有平台上的 DSH 之间”迁移。DSH Host 可运行在 Windows / macOS / Linux，插件运行在 Host 侧，数据在 Host 文件系统上。

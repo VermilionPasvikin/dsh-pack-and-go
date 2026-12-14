@@ -3,7 +3,7 @@
 > **打包就走。** 把 DSH 的「对话 + 工作区」装进一个 `.dshpack` 文件，换台电脑（或换个平台）继续用。
 
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./package.json)
-[![tests](https://img.shields.io/badge/tests-276%20cases-brightgreen.svg)](./tests)
+[![tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](./tests)
 [![spec](https://img.shields.io/badge/spec-v1.9-informational.svg)](./docs/SPEC.md)
 
 ---
@@ -36,9 +36,9 @@
 
 | 平台 | 状态 |
 |---|---|
-| Windows 10/11 | ✅ 全链路验证 + CI 267 通过（9 项 POSIX 权限用例预期跳过） |
-| macOS | ✅ CI 全量 276 通过 + 真实 CDP UI 专项通过 |
-| Linux（含服务器） | ✅ CI 全量 276 通过 + 真实 DSH 0.2.2-rc.5 宿主 boot 通过 |
+| Windows 10/11 | ✅ 全链路验证 + CI 通过（POSIX 权限用例按预期跳过） |
+| macOS | ✅ CI 全量通过 + 真实 CDP UI 专项通过 |
+| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 0.2.2-rc.5 宿主 boot 通过 |
 | WSL / Termux | 🧪 按 Node 运行环境支持（未单独验证） |
 
 要求：**Node.js ≥ 22.15**、装有 DSH 的任意 profile。
@@ -212,7 +212,7 @@ flowchart LR
 node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"
 ```
 
-当前 **276 项测试**：Linux / macOS CI 276 项全部通过（含 Ubuntu 真实 DSH 0.2.2-rc.5 宿主 boot 探针）；Windows 267 通过 + 9 个 POSIX 权限用例预期跳过。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
+Linux / macOS CI 全量 0 失败（含 Ubuntu 真实 DSH 0.2.2-rc.5 宿主 boot 探针）；Windows 全量 0 失败（POSIX 权限用例按预期跳过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
 
 ---
 
