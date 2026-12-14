@@ -18,6 +18,8 @@ window.__ModuleLoader__.load({
 
     let ownerCtx = null
     const BUILD_TAG = 'b2111-0200'
+    /** 反馈入口（与 package.json 的 bugs.url 一致，由 client-render 测试校验）。 */
+    const ISSUES_URL = 'https://github.com/VermilionPasvikin/dsh-pack-and-go/issues'
     // 诊断信息（条目计数/locale/构建标签）只在显式打开调试时渲染（P2-11）。
     const DEBUG_UI = typeof window !== 'undefined' && window.__DSH_PACK_AND_GO_DEBUG__ === true
 
@@ -122,6 +124,8 @@ window.__ModuleLoader__.load({
         sessionFallback: (shortId) => `对话 ${shortId}`,
         close: '关闭',
         dragHint: '拖动标题栏可移动',
+        feedback: '反馈问题 ↗',
+        feedbackTitle: '在 GitHub 上报告问题或提出建议',
         diagnostics: (w, s) => `诊断：workspaces=${w} sessions=${s}`,
       },
       en: {
@@ -214,6 +218,8 @@ window.__ModuleLoader__.load({
         sessionFallback: (shortId) => `Conversation ${shortId}`,
         close: 'Close',
         dragHint: 'Drag the title bar to move',
+        feedback: 'Report an issue ↗',
+        feedbackTitle: 'Report a problem or suggestion on GitHub',
         diagnostics: (w, s) => `diagnostics: workspaces=${w} sessions=${s}`,
       },
     }
@@ -1311,22 +1317,45 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('div', { style: { fontSize: 12, color: THEME.textMuted, marginTop: 2 } }, t.subtitle),
-          meta
-            ? h(
-                'div',
-                {
-                  style: {
-                    fontSize: 10,
-                    color: THEME.textMuted,
-                    opacity: 0.7,
-                    marginTop: 2,
-                    marginBottom: 8,
-                    wordBreak: 'break-all',
-                  },
+          // 常驻低调的反馈入口：与平台/DSH_HOME/版本同行靠右；meta 未加载时也显示。
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'baseline',
+                gap: 8,
+                fontSize: 10,
+                color: THEME.textMuted,
+                marginTop: 2,
+                marginBottom: 8,
+              },
+            },
+            h(
+              'span',
+              { style: { flex: 1, minWidth: 0, opacity: 0.7, wordBreak: 'break-all' } },
+              meta
+                ? `${meta.platform ?? '-'} · ${meta.dshHome ?? '-'} · ${meta.dshVersion ?? '-'}`
+                : '',
+            ),
+            h(
+              'a',
+              {
+                href: ISSUES_URL,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                title: t.feedbackTitle,
+                style: {
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
+                  color: THEME.textMuted,
+                  opacity: 0.7,
+                  textDecoration: 'none',
                 },
-                `${meta.platform ?? '-'} · ${meta.dshHome ?? '-'} · ${meta.dshVersion ?? '-'}`,
-              )
-            : h('div', { style: { marginBottom: 8 } }),
+              },
+              t.feedback,
+            ),
+          ),
           tabBar(),
           tab === 'export' ? exportView() : importView(),
           task ? taskProgressView() : null,
@@ -2360,7 +2389,7 @@ window.__ModuleLoader__.load({
         )
       },
       // 仅用于 e2e 渲染测试：暴露纯函数，不影响生产行为
-      _test: { groupFromWorkspaces, titleOf, normalizePath },
+      _test: { groupFromWorkspaces, titleOf, normalizePath, ISSUES_URL },
     }
   },
 })

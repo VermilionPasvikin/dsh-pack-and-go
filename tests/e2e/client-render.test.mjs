@@ -150,6 +150,46 @@ test('英文 locale 时按钮标题为英文', async () => {
   assert.equal(tree.props.title, 'Migrate conversations or workspaces')
 })
 
+/** 递归展开组件树，收集满足条件的元素节点。 */
+function findElements(node, predicate, out = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, out)
+    return out
+  }
+  if (typeof node.type === 'function') return findElements(renderNode(node), predicate, out)
+  if (predicate(node)) out.push(node)
+  if (node.children) findElements(node.children, predicate, out)
+  return out
+}
+
+test('反馈入口地址与 package.json bugs.url 一致', async () => {
+  const { module } = await loadClientModule()
+  const pkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'))
+  assert.equal(module._test.ISSUES_URL, pkg.bugs.url)
+})
+
+for (const [localeId, label] of [
+  ['zh', '反馈问题 ↗'],
+  ['en', 'Report an issue ↗'],
+]) {
+  test(`浮层头部常驻低调反馈入口（${localeId}），新窗口打开且不带 opener`, async () => {
+    const { module } = await loadClientModule()
+    const { ctx, registrations } = makeFakeCtx(localeId)
+    module.apply(ctx)
+    const footer = registrations.find((item) => item.key === 'sidebar.footer.action')
+    renderNode(footer.result.component()).props.onClick()
+    const overlay = registrations.find((item) => item.key === 'shell.overlay')
+    const links = findElements(overlay.result.component(), (node) => node.type === 'a')
+    assert.equal(links.length, 1)
+    const [link] = links
+    assert.equal(link.props.href, module._test.ISSUES_URL)
+    assert.equal(link.props.target, '_blank')
+    assert.equal(link.props.rel, 'noopener noreferrer')
+    assert.deepEqual(link.children, [label])
+  })
+}
+
 test('树按 cwd 归组，session.list 不可用时回退', async () => {
   const { module } = await loadClientModule()
   const group = module._test.groupFromWorkspaces

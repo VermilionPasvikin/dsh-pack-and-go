@@ -1626,3 +1626,20 @@ e2e 16 项 / 15 通过 / 0 失败 / 1 跳过（合计 281 / 272 / 0 / 9），与
 - `git diff --stat` 核对变更仅限 12 个文档文件；全量单测与 `npm run check` 已在 devlog 172 实测通过（276 项 / 267 通过 / 0 失败 / 9 跳过）。
 
 **状态**：文档与源码漂移清理完成；按纪律未自动 `git push`。
+
+
+## 174 · 2026-12-14 · 浮层头部新增常驻低调的 GitHub 反馈入口
+
+**背景**：按用户要求，在不打扰错误提示、不额外写报障文档的前提下，在前端浮层头部信息行右侧提供一个常驻但低调的 GitHub Issues 反馈链接（仅记入 DEVLOG，不改其他文档）。
+
+**变更**
+- `src/client/client.js`：在浮层头部 `平台 · DSH_HOME · DSH 版本` 信息行右侧加入小号低调的反馈链接（中文「反馈问题 ↗」/ 英文「Report an issue ↗」），指向 `https://github.com/VermilionPasvikin/dsh-pack-and-go/issues`，使用 `target="_blank" rel="noopener noreferrer"`；错误提示区域保持原样。
+- `tests/e2e/client-render.test.mjs`：新增 3 项用例，校验 `ISSUES_URL` 与 `package.json` 的 `bugs.url` 一致，以及中英文 locale 下浮层头部均渲染该外链且属性正确。
+
+**验证**
+- `npm run check`：通过（exit 0）。
+- `node --test --experimental-test-isolation=none "tests/e2e/client-render.test.mjs"`：7/7 通过（exit 0）。
+- `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"`：**279 项 / 270 通过 / 0 失败 / 9 跳过**。
+- 未验证：DSH 桌面版（Electron）中点击 `target="_blank"` 是否由系统浏览器打开，需真机人工确认。
+
+**状态**：已完成并提交；按纪律未自动 `git push`。
