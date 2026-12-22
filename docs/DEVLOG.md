@@ -187,3 +187,21 @@
 - 云端 `cross-platform` run `49310527234`（a5deee1）全绿：`test` 4 个矩阵（Ubuntu Node 24.22.3/26.x、macOS、Windows）+ `host-boot` 双向（Ubuntu <= win32 pack、Windows <= linux pack）全部 success；本地 npm `whoami` 返回 E401（需用户登录后执行 publish）。
 
 **状态**：0.4.0 发布材料就绪，待用户 `npm publish` 与 `v0.4.0` tag。
+
+## 187 · 2026-12-22 · 重构需求规格至 SPEC v2.0 并确立 ADR-0025
+
+**背景**：v1.10 规格仍带有过期的 0.2.1-rc.5 调研草稿与「实现顺序（CLI 阶段待定）」，增量要求堆在 `FR-8` 末尾；宿主 0.3.0 的上下文面已扩展，且同平台跨机器、未分组会话、置顶/归档与 CLI/Web UI 导出存在口径缺口。本阶段仅做需求规格重构，为下一阶段 `DESIGN`/`UPSTREAM-COMPAT`/核心代码重构建立可证伪基线。
+
+**变更**
+- `docs/DECISIONS.md`：顶部速查索引为 ADR-0017 补充二标注「由 ADR-0025 扩展至同平台跨机」，末行追加 ADR-0025 索引；文末追加 ADR-0025（背景 / 决定 / 选项与取舍 / 后果 / 关联），记录双轨生命周期、Native-Origin Equivalence 模型（EQ-1~EQ-5 与五类策略）、四项拍板补完与 SPEC What / UPSTREAM-COMPAT How 分层。
+- `docs/SPEC.md`：升版至 v2.0 并重构为 §0–§8 + 附录：北极星与生命周期、EQ-1~EQ-5、DSH 0.3.0 基线（存储域/Header/65 事件）五类策略分类总表、S1–S6 场景与矩阵、完整 FR-1~FR-16、线框与 NFR-1~NFR-6.6、`.dshpack` v2 契约（`pinned`/`archived`/`parentSessionId`/`origin` 可选字段，schemaVersion 仍为 2，双向兼容）、按 EQ 重构的验收标准、§7 规格自演进协议、§8 如实登记 `0.4.0` 待对齐的 G-1~G-4、历史 ADR 索引与 v0.2–v2.0 演进史；删除过期调研草稿与实现顺序章节。
+- `README.md`：spec 徽章、文档表与状态区同步 SPEC v2.0（状态区指向 SPEC §8 待对齐增量）。
+- `docs/INDEX.md`：状态日期与 SPEC 版本更新；下一步加入「基于 SPEC v2.0 §8 差项推进下一阶段 DESIGN/UPSTREAM-COMPAT/代码重构」（保留 0.4.0 发布状态与 CI run `49310527234`），活文档地图与最近变更指针（DEVLOG 187）同步。
+- `docs/DEVLOG.md`：追加本条。
+
+**验证**
+- `npm run check`：`[check] OK: 84 个 JS/MJS 语法通过 | 版本 0.4.0 | SPEC v2.0 | DSH 基线 0.3.0-rc.1 | 61 个文档链接有效`。
+- 全量测试：`tests 332 | pass 322 | fail 0 | skipped 10`（`node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"`；跳过项为无网络的 compat 用例与 POSIX 权限位在 Windows 上的用例）。
+- `git diff --check`：无告警；改动范围仅限 `docs/DECISIONS.md`、`docs/SPEC.md`、`README.md`、`docs/INDEX.md`、`docs/DEVLOG.md` 5 个文件。未改 `src/`、`tests/`、`scripts/`、`docs/DESIGN.md`、`docs/UPSTREAM-COMPAT.md`、`docs/TEST-CASES.md`、`docs/RELEASE.md`、`AGENTS.md`、`package.json` 及 `docs/archive/`；未触碰真实 `~/.dsh`、未 `git push`。
+
+**状态**：需求规格 v2.0 与 ADR-0025 已定稿并提交；G-1~G-4 留待下一阶段逐项销账，关闭前 0.4.0 实现不得宣称已满足对应 v2.0 判据。

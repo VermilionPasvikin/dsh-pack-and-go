@@ -4,7 +4,7 @@
 
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./package.json)
 [![tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](./tests)
-[![spec](https://img.shields.io/badge/spec-v1.10-informational.svg)](./docs/SPEC.md)
+[![spec](https://img.shields.io/badge/spec-v2.0-informational.svg)](./docs/SPEC.md)
 
 ---
 
@@ -199,7 +199,7 @@ flowchart LR
 
 | 文档 | 内容 |
 |---|---|
-| [docs/SPEC.md](docs/SPEC.md) | 需求规格 v1.10 |
+| [docs/SPEC.md](docs/SPEC.md) | 需求规格 v2.0 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 技术设计（含导入/导出行为决策树） |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | ADR 决策记录 |
 | [docs/TEST-CASES.md](docs/TEST-CASES.md) | 黑盒用例 v1.10 + 决策树覆盖矩阵 |
@@ -221,7 +221,7 @@ Linux / macOS / Windows（含 Node 24.22.3 与 Node 26）CI 覆盖全量单测�
 
 ## 🗺️ 状态与限制
 
-- 版本 `0.4.0`（SPEC v1.10）；发布渠道：npm（`0.4.0` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
+- 版本 `0.4.0`（SPEC v2.0，待对齐增量见 SPEC §8）；发布渠道：npm（`0.4.0` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
 - Web UI 长任务支持阶段进度条与尽力而为的取消（任务注册表 + 500 ms 轮询，ADR-0021）；CLI 维持同步执行；
 - 三平台自动化 CI（Windows / macOS / Linux + Ubuntu 真实宿主 boot）已作为发布闸门就绪；
 - 已打开会话的回滚/迁移位置显示需要重启 DSH（DSH 未提供会话 reload API）。

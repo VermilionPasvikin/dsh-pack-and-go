@@ -26,7 +26,7 @@
 | ADR-0016 | 全权限位保真（B1 文件 + B2 目录两阶段） | Accepted | `core/workspaces`、`core/zip-*` |
 | ADR-0017 | 跨平台改写 `working-directory/change` cwd | Accepted | `core/session-rewrite` |
 | ADR-0017 补充 | 重定位改写 `deliverables/presented` + `tool.meta.cwd` + `repair` | Accepted | `core/session-rewrite`、`cli` |
-| ADR-0017 补充二 | 导入/`repair` 归一化 `auto` 权限预设 | Accepted | `core/session-rewrite`、`cli` |
+| ADR-0017 补充二 | 导入/`repair` 归一化 `auto` 权限预设 | Accepted（由 ADR-0025 扩展至同平台跨机） | `core/session-rewrite`、`cli` |
 | ADR-0018 | 建立宿主跨版本维护闭环 | Accepted | `scripts/compat/`、`docs/UPSTREAM-COMPAT.md` |
 | ADR-0019 | 导入规划先行（四步判据）与原子提交 | Accepted | `core/plan-import`、`core/apply-import` |
 | ADR-0020 | 导入路径安全与跨平台转换闭环 | Accepted | `core/workspaces`、`core/scan` |
@@ -34,6 +34,7 @@
 | ADR-0022 | 预览真实性：机器名、真实落点与附件冲突 | Accepted | `host/commands`、`core/manifest`、`client` |
 | ADR-0023 | 实现口径收敛：删除零引用实现、统一工作区标题规则 | Accepted | `core/workspace-title`、`host/register`、`cli` |
 | ADR-0024 | DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储 | Accepted | `package.json`、`core/session-rewrite`、`core/import-pack`、`host/rebuild`、`host/commands`、`cli`、`client` |
+| ADR-0025 | 需求规格 v2.0 重构：目标机原生等价性模型、未分组/置顶归档/CLI 对齐与规格自演进契约 | Accepted | docs/SPEC.md、后续 DESIGN/UPSTREAM-COMPAT/core/cli |
 
 ---
 
@@ -908,3 +909,40 @@ ADR-0020（路径安全）、审查清单 P1-1/P1-2。
 **关联**：ADR-0007、ADR-0017 及其补充、ADR-0018、SPEC v1.10 §1.3/FR-8/FR-14/§10/§12、
 DESIGN §4/§4.1、fix-0.3.0-rc.1.md、DEVLOG 179–182。
 
+## ADR-0025 · 需求规格 v2.0 重构：目标机原生等价性模型、未分组/置顶归档/CLI 对齐与规格自演进契约（2026-12-22，Accepted）
+
+**背景**：v1.10 及此前各版的 `SPEC.md` 以「跨平台迁移」为主轴逐版打补丁：旧版 `§1 调研结论（源码草稿）` 与 `§13 实现顺序（CLI 阶段待定）` 已过期，增量要求又零散堆在 `FR-8` 末尾，导致「跨平台」被误读为唯一触发条件、CLI 与 Web UI 两条导出入口的闭包范围持续分叉。与此同时，DSH `0.3.0` 已形成完整的持久化上下文面（存储域、Header 与 65 种持久化事件），但宿主仍在演进；如果每次宿主新增持久化域或事件都要求维护者逐行审查 DSH 源码，规格必然再次失速。需要一次以用户可感知结果为中心的需求规格重构，并用 ADR 固定双轨生命周期与自演进职责边界。
+
+**决定**
+
+1. **双轨生命周期定位**：外围产品特性维持冻结——不做云同步、账号/凭据迁移、插件本体搬运等；但「目标机原生等价性」不是一次性交付，它随 DSH 宿主上下文结构演进受控持续迭代，任何规格升版都必须先经 ADR。北极星：导入另一台机器/平台的 DSH 后，使用体验就像该工作从一开始就在目标机器目标目录原生进行一样（除显式声明的物理/安全非等价边界外）。目标覆盖跨平台、跨安装形态（Desktop / Web / CLI / 自定义 `DSH_HOME`）以及同平台跨机器/跨实例。
+
+2. **目标机原生等价性（Native-Origin Equivalence）模型**：在 SPEC v2.0 §1 建立 `EQ-1`~`EQ-5` 五条可证伪公理：EQ-1 视图与组织等价；EQ-2 历史检视与交付物可达等价；EQ-3 无缝续写与执行环境等价；EQ-4 工作区文件系统等价；EQ-5 双入口采集等价（Web UI & CLI Parity）。同时以 DSH `0.3.0` 全量存储域、Header 与 65 种持久化事件为基线，逐项归入五类上下文处置策略：`REMAP_PATH`（重映射路径）、`LOCALIZE_ENV`（剥离/归一化源机环境绑定）、`BUNDLE_CLOSURE`（闭包连带、重映射引用并分配新身份）、`VERBATIM`（历史正文、调用参数/结果与其余身份字段保真）与 `BOUNDARY_EXCLUDE`（显式排除的源机瞬态、外部资产与实验性存储）。分类原则：历史事实不篡改，环境/路径等上下文按策略改写，必须连带或显式边界化的内容不得静默丢失。
+
+3. **四项明确拍板的规格补完**：
+   1. **`LOCALIZE_ENV` 跨客户端统一生效**：`workspace-root/change.data.host` 剥离回落目标本机，`permission/preset = 'auto'` 及伴随的 `sandbox/mode = 'danger-full-access'`、`approval/policy = 'never'` 归一化为 `workspace-write` / `ask`，不再局限于跨操作系统；凡跨客户端/重定位导入（含同 OS 跨机器，如 Windows 台式机 → Windows 笔记本）一律生效。`VERBATIM` 仅限历史快照，环境绑定不是历史正文。`repair` 保持同一口径。
+   2. **未归入工作区会话（无 `workspaceKey`）落点**：导入时重绑定到 `<目标目录>/_ungrouped`，自动创建该真实目录，但**绝不将其登记进 `workspaceRegistry`**——既满足目标机 `isAbsolute` 与目录存在性要求、保证跨平台可打开续写，又防止被后续登记的工作区误吞并，忠实保留「未分组」视图，不覆盖目标端其它已有会话状态。
+   3. **置顶与归档状态恢复**：在 `.dshpack` v2 的 `manifest.sessions[]` 增加可选布尔字段 `pinned?: boolean` 与 `archived?: boolean`（缺省 `false`），利用 `manifest.js` 的未知字段前向兼容能力，**不升级 `schemaVersion = 2`**；新包写出这两个字段、旧导入端忽略未知字段仍可导入，新旧包双向兼容。导入端按 manifest 恢复本次导入会话的置顶/归档状态（`storages/workspace.json` 的 `global.pinnedSessionIds` / `global.archivedSessionIds`），不覆盖目标端其它已有会话的状态；Web UI 与 CLI 导出均从原生状态/`workspace.json` 采集。同时在 manifest 契约中明确已有的 `parentSessionId?: string`、`origin?: 'subagent'|'side'|'rewind'`。
+   4. **CLI 与 Web UI 导出规格统一**：独立 CLI `dsh-pack-and-go export` 默认读取 `<DSH_HOME>/storages/workspace.json` 关联工作区元数据与 `pinned`/`archived` 标记，默认连带 `origin='subagent'|'side'` 谱系与被事件引用的附件（`attachments/v1/{objects,file-objects,files}` 的 `attachmentId` 闭包），并支持可选携带工作区文件（如 `--include-files`）；同时 100% 保持既有 CLI 命令与参数、`/api/mover/exec` 既有 action 与错误码只增不删不改义。核心会话改写层应收敛为单趟重绑定管道，消除两入口分叉。
+
+4. **规格自演进与分层原则（What vs How）**：`SPEC.md` 只定义完备性约束原则（What）——静态全集差集为空、动态源路径残留扫描、动态 `DSH_HOME` 落盘文件差集——不写操作命令与脚本细节；具体差集比对脚本与黑盒探针操作流归属 `docs/UPSTREAM-COMPAT.md`（How，下一阶段重构）。维护者只把关用户可感知的等价目标（EQ-1~EQ-5），不承担审查 DSH 源码完备性的责任；由 §7 定义的四类宿主信号触发五步闭环（信号检出 → 归类入 §1.2 五类策略 → `DECISIONS.md` 追加 ADR → 更新 `SPEC.md` 升版 → 驱动 `DESIGN` / `src` / `TEST-CASES` / CI 夹具 / `UPSTREAM-COMPAT` 同步）。SPEC v2.0 §8 如实记录 `0.4.0` 现行实现待对齐的 G-1~G-4 四项增量差项，本阶段只立规格基准，不改 `DESIGN` / `UPSTREAM-COMPAT` / 核心代码。
+
+**选项与取舍**
+
+- 选「规格重构 + 北极星等价模型」而非继续在 `FR-8` 追加补丁：补丁式增量无法表达「同 OS 跨机」「CLI 与 Web UI 对齐」等结构性缺口，也无法给出可证伪验收；重构保留 FR/NFR 编号与全部现行约束，只重组叙事与覆盖。
+- 选「双轨生命周期（外围冻结、等价性受控迭代）」而非全面解冻：保留「功能冻结」的产品边界，避免范围蔓延；同时不把紧跟宿主演进误判为「加功能」。
+- 选「跨客户端/重定位即本地化 `auto` 权限与 `data.host`」而非仅跨 OS 触发：不同客户端/机器上的 permission/sandbox 预设与远端 host 句柄绑定的是源环境，同 OS 跨机同样不可移植，只按 OS 判断会在真实同平台接力场景恢复会话失败或执行语义不等价。
+- 选 `<目标目录>/_ungrouped` 且不登记 `workspaceRegistry` 而非复用某工作区或保留源 cwd：源 cwd 在目标平台可能非 `isAbsolute` 或不存在；落进别的工作区会破坏未分组视图；显式保留真实的独立目录既满足宿主校验又避免误吞并。
+- 选「`schemaVersion = 2` 上增可选字段」而非升 v3：`manifest.js` 的未知字段宽容使可选字段天然向前/向后兼容，不破坏 0.2.x/0.3.x 历史包与旧导入器；升 v3 会触发无必要的兼容破坏。
+- 选「CLI 默认对齐 Web UI 闭包并新增可选 `--include-files`」而非另立 CLI 专属格式：双入口共用同一闭包规则才可谈 EQ-5；默认不携带工作区文件保持既有 CLI 行为与包体积预期，`--include-files` 为可选增量，既有命令/参数不变。
+- 选「SPEC 只写 What、UPSTREAM-COMPAT 承载 How」而非把脚本细节写进规格：规格要稳定、可验证；脚本与探针会随宿主版本演进，放在兼容手册并在下一阶段重构，避免规格再次过期。
+
+**后果**
+
+- `docs/SPEC.md` 升版至 **v2.0**（首行可被 `scripts/check.mjs` 的 `SPEC_VERSION` 正则识别），按 §0–§8 + 附录组织；删除过期的调研草稿与实现顺序章节，完整保留 FR-1~FR-16、线框、NFR-1~NFR-6.6、性能表、300 MB 内存峰值、500 ms 轮询、安全红线、4 GiB 上限、30 min TTL、`.dshpack` v2 布局与 v0.2–v1.10 演进史。
+- 三大维护期兼容契约不变：`.dshpack` 维持 `SCHEMA_VERSION = 2` 向后与前向兼容；既有 CLI 命令/参数、`/api/mover/exec` 既有 action 与 `E_*` 错误码只增不删不改义；零外部运行时依赖。
+- 规格与现行 `0.4.0` 实现存在已诚实登记的 4 项差项：`G-1`（`LOCALIZE_ENV` 仍绑定跨平台判断，同平台跨机未归一化 `auto`）、`G-2`（未分组会话未重绑定 `_ungrouped`）、`G-3`（`pinned`/`archived` 未采集/恢复）、`G-4`（CLI 未关联 `workspace.json`/未默认连带谱系附件/无 `--include-files`，改写层待收敛单趟管道）。它们作为下一阶段 `DESIGN`/`UPSTREAM-COMPAT`/核心代码重构的销账清单，关闭前不得宣称已通过对应验收；本阶段不改任何源码或非范围文档。
+- 版本指针联动：`README.md` 徽章/文档表/状态区、`docs/INDEX.md` 状态与文档地图、`docs/DEVLOG.md` 187 同步到 v2.0 / ADR-0025；`docs/TEST-CASES.md`、`docs/DESIGN.md`、`docs/UPSTREAM-COMPAT.md` 在下一阶段按 §7 五步闭环同步（本阶段禁止修改）。
+- 风险：后续宿主新增持久化域/事件若未触发 §7 信号与 ADR，规格会再次滞后；以 `scripts/check.mjs` 的版本校验与 UPSTREAM-COMPAT 巡检作为门禁。
+
+**关联**：ADR-0005、ADR-0007、ADR-0014、ADR-0016、ADR-0017 及其补充一/补充二、ADR-0018、ADR-0020、ADR-0024；SPEC v2.0 §0–§8 与附录、DEVLOG 187、后续 DESIGN/UPSTREAM-COMPAT/TEST-CASES 重构。
