@@ -42,7 +42,7 @@
 | **升级 DSH 验证基线版本** | ① `docs/compat/baseline/<ver>.json`（`freeze-baseline.mjs`） ② [.github/workflows/cross-platform.yml](.github/workflows/cross-platform.yml) 中的 `@deepseek-ai/dsh@<ver>` ③ [package.json](package.json) `engines.dsh`（若跨范围） ④ [README.md](README.md) 与 [docs/RELEASE.md](docs/RELEASE.md) 的已验证版本 ⑤ `docs/compat/reports/detect-<ver>.md` ⑥ [docs/INDEX.md](docs/INDEX.md) |
 | **发布插件新版本** | ① [package.json](package.json) `version` ② [docs/RELEASE.md](docs/RELEASE.md) ③ [README.md](README.md) 版本号 ④ [docs/INDEX.md](docs/INDEX.md) 当前状态 |
 | **增删源码或测试文件** | ① 运行 `npm run check` 确认新文件被自动语法检查覆盖 ② 运行 `npm pack --dry-run` 确认 [package.json](package.json) `files` 白名单无遗漏或误打 |
-| **新增/变更 DSH 服务或存储格式依赖** | ① [docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) §2 ② [scripts/compat/config.mjs](scripts/compat/config.mjs) `WATCH_PACKAGES` ③ [docs/DESIGN.md](docs/DESIGN.md) §4 ④ 重新 `freeze-baseline` |
+| **新增/变更 DSH 服务或存储格式依赖** | ① [docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) §2 ② [scripts/compat/config.mjs](scripts/compat/config.mjs) `WATCH_PACKAGES` ③ [docs/DESIGN.md](docs/DESIGN.md) §9 ④ 重新 `freeze-baseline` |
 | **宿主新增/变更上下文载体（触发 SPEC §7.3 信号或任一完备性防线报新载体）** | ① 证据固化：`audit-context` JSON、`runtime-audit.json`、`probe-host` 输出 ② 逐项归类五类策略（新边界先向维护者确认）③ [docs/DECISIONS.md](docs/DECISIONS.md) 追加 ADR 及顶部索引 ④ [docs/SPEC.md](docs/SPEC.md) §1.2 / FR / NFR / §6 / §8 更新并升版 `v2.x` 至 `audit-context` 差集归零 ⑤ 下游同步：[docs/DESIGN.md](docs/DESIGN.md)、`src/`、[docs/TEST-CASES.md](docs/TEST-CASES.md)、[scripts/ci/cross-pack-fixture.mjs](scripts/ci/cross-pack-fixture.mjs)、[docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) §2 ⑥ 更新 `detect-<ver>.md` 并重新 `freeze-baseline`（详见 `UPSTREAM-COMPAT.md` §5.2/§5.4；未完成前不得先改实现试探性适配） |
 
 ## 3. 仓库地图与文档导航

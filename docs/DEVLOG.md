@@ -334,3 +334,20 @@
 - `npm run check`、`node scripts/compat/audit-context.mjs --spec-only`、三份文档相对链接检查、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过（完整输出见提交前终端记录与最终报告）。
 
 **状态**：Commit 1（`ADR-0026` + `SPEC v2.1` + 版本指针）完成；`G-1 ~ G-6` 均为 Open，代码销账与 `DESIGN.md` 全量重构由后续提交/阶段承接，未 `git push`。
+
+---
+
+## 194 · 2026-12-23 · 重构 DESIGN.md 对齐 SPEC v2.1（需求追溯表、导入导出决策树、单趟管道与 3×3 权限矩阵）
+
+**背景**：`docs/DESIGN.md` 旧稿停留在开发期结构（§1 形态与边界、§4 接口、§7 未决），未按需求编号建立追溯，也缺少导出/导入两侧完整决策树、单趟会话重绑定管道与跨平台权限设置规则矩阵；`SPEC v2.1` 与 `ADR-0026` 已固化目标契约，需要唯一技术设计规范承接。
+
+**变更**
+- `docs/DESIGN.md`：全量重写为 `§0–§9` 十章，定位为对齐 `SPEC.md v2.1` 与 `ADR-0001~0026` 的唯一技术设计规范：§0 文档分工与三大维护期兼容契约的架构抓手（`SCHEMA_VERSION = 2` 可选字段、接口只增不删不改义、零外部运行时依赖）及 `G-1~G-6` 索引；§1 等价公理、§1.2 载体规则/14 域/9 Header/65 事件策略分发与 `FR-1~FR-16`/`NFR-1~NFR-6.6` 的「需求 → 章节 → 源码模块（现行 / 拟抽离 `src/core/export-closure.js`、`src/core/workspace-state.js`）→ 不变量 → 状态」双向追溯总表；§2 四层架构图、`src/` 全部既有模块职责表、`zip-stream.js` Data Descriptor 流式写包与 `zip-reader.js` 只读中央目录解析（单条目 ≤1 GiB、整包 ≤4 GiB `E_PACK_TOO_LARGE`）、`DSH_HOME` 白名单与 13 个排除存储域、`MoverError`/`ERROR_CODES` 中文原因+影响+下一步与 `DSH_PACK_AND_GO_DEBUG` 门控；§3 Host/CLI 统一闭包采集、导出决策树（Mermaid + 分支表）、工作区元数据与 `includeFiles` 解耦、附件默认开启、单次扫描 + 预检前置、Web UI 三态联动与零术语摘要；§4 预览与执行同源管线、`planImportTargets` 四步落点与 `_ungrouped` 预留、`planImport` 冲突/覆盖拒绝、增量接力谱系放行（父已在 `existingIds` 则放行，`rewind` 放行，否则 `missing-parent` 降级）、`overwrite` 强制二次确认、暂存原子提交与备份回滚、导入决策树（Mermaid + 7 阶段表）；§5 Zstd 多帧与 `rebindSessionBuffer` 单趟管道（一次 `scanFrames`、未命中行复用原始切片 `VERBATIM`、无变化零拷贝、按 1 MB 行边界重压并验证）、旧 4 个导出函数保留为委托薄包装、`LOCALIZE_ENV` 统一触发条件（`G-1`）与 `repair`、v0–v3 经 `rebuild.js` 的 `open`/`stat`/`create(v4)` 与 CLI 懒迁移；§6 Host/CLI 共享状态合并层、`_ungrouped` 绝不登记双保险、`pinnedSessionIds`/`archivedSessionIds` 仅对实际写入集合 W 的互斥原子合并、重启提示判定矩阵；§7 路径净化/大小写消歧/长路径/符号链接、完整 3×3 权限矩阵（`POSIX → POSIX`、`win32/未知源 → POSIX`、`任意源 → win32`）、`hasValidShebang(buffer)` 前 128 字节 O(1) 判定与 `modes` 统计（`applied`, `failed`, `dirsApplied`, `dirsFailed`, `inferredExec`, `ignoredOnWin32`, `strippedSpecialBits`）及 100% 可追溯转换报告；§8 `/api/mover/exec` 主通道与 `ctx.commands.register('mover')` 兜底、`task-registry.js` 生命周期与游标轮询、进度帧 JSON 契约、Client UI 落点与导入自动预览防抖状态机及 `overwrite` 闭环；§9 完整保留原 §4 已核实 Cordis 服务签名（`sessionPersistence` 含 SQLite 无 `location.path` 边界、`workspaceRegistry` 含归档/置顶方法、`attachments`、路径来源约定）与四次核实历史（0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.4）、向 `UPSTREAM-COMPAT.md` §2 与 `SPEC.md` §1.2 的单向引用、已知演进边界，移除已收口的旧开发期未决口吻。
+- `AGENTS.md`：§2 联动不变量表中「新增/变更 DSH 服务或存储格式依赖」的 `docs/DESIGN.md §4` 指针同步为 `§9`。
+- `docs/INDEX.md`：标记 Phase 2B `DESIGN.md` 全量重构完成，下一步推进 Phase 2C `TEST-CASES.md` 重构与 Phase 3 `src/` 核心重构销账 `G-1~G-6`；最近变更指针更新为 DEVLOG 194；活文档地图中 `DESIGN.md` 简介同步。
+- 本提交仅文档变更，不改 `src/`、`tests/`、`scripts/`、`package.json`、`.github/`、`docs/UPSTREAM-COMPAT.md`、`docs/TEST-CASES.md`、`docs/RELEASE.md`、`docs/compat/**`、`docs/archive/**`。
+
+**验证**
+- `npm run check`、`node scripts/compat/audit-context.mjs --spec-only`、三份文档（`DESIGN.md`/`SPEC.md`/`DECISIONS.md`）相对链接检查、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过（完整输出见最终报告）。
+
+**状态**：Commit 2（`DESIGN.md` 全量重构与指针同步）完成；`G-1~G-6` 仍为 Open，待 Phase 3 代码实现并由测试销账；未 `git push`。
