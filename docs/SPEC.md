@@ -1,9 +1,9 @@
-# DSH 跨平台迁移助手（dsh-pack-and-go）· 需求规格 v2.0
+# DSH 跨平台迁移助手（dsh-pack-and-go）· 需求规格 v2.1
 
-> 状态：**现行基线 v2.0**（2026-12-22；外围特性冻结 · 上下文等价随宿主受控演进，须经 ADR 升版；历史版本演进摘要见文末附录）。
+> 状态：**现行基线 v2.1**（2026-12-23；外围特性冻结 · 上下文等价随宿主受控演进，须经 ADR 升版；历史版本演进摘要见文末附录）。
 > 冻结规则：任何需求变更必须先写 ADR（`docs/DECISIONS.md`）、再更新本文件并升版本号；宿主上下文结构变化触发规格更新的流程见 §7。
 > **北极星**：导入另一台机器/平台的 DSH 后，使用体验就像该工作从一开始就在目标机器目标目录原生进行一样——除本规格显式声明的物理/安全非等价边界外。
-> 本版取代 v1.10；决策依据见 [ADR-0025](DECISIONS.md)（外围特性冻结、目标机原生等价性模型、四项规格补完、规格自演进协议）。
+> 本版取代 v2.0；决策依据见 [ADR-0025](DECISIONS.md) 与 [ADR-0026](DECISIONS.md)（交互理解成本与跨平台体验优化：导出元数据与文件解耦、附件默认开启、自动预览与覆盖二次确认、增量接力谱系放行、`_ungrouped` 预留、置顶/归档互斥合并、跨平台权限矩阵补强）。
 
 ---
 
@@ -119,7 +119,7 @@
 | L-3 | `LOCALIZE_ENV` | 伴随 `auto` 的 `sandbox/mode = 'danger-full-access'` | 同 L-2 触发时归一化为 `workspace-write`；非伴随 `auto` 的显式用户策略不在本条归一化范围 |
 | L-4 | `LOCALIZE_ENV` | 伴随 `auto` 的 `approval/policy = 'never'` | 同 L-2 触发时归一化为 `ask`；与 L-2/L-3 三件套一致口径 |
 | B-1 | `BUNDLE_CLOSURE` | `storages/workspace.json` 工作区元数据（工作区 ID、标题、顺序等）与 `global.pinnedSessionIds`、`global.archivedSessionIds` | 导出读取所选会话的置顶/归档归属并写入 `manifest.sessions[].pinned` / `.archived`；导入时把**导入的会话**按其 manifest 值（缺省 `false`）恢复到目标 `global` 集合，不覆盖/清除目标端其它已有会话的置顶/归档状态；工作区标题/顺序目标侧按规划重建 |
-| B-2 | `BUNDLE_CLOSURE` | `origin='subagent'` / `'side'` 谱系会话、`header.parentSession` 与 `manifest.sessions[].parentSessionId` / `origin` | 默认连带 `side`/`subagent` 谱系及普通 fork 链；导出写 `parentSessionId`/`origin`；导入按包内/目标 ID 映射重建父子归属，`side`/`subagent` 的 UI 分组与父归属不丢；`rewind` 旧父默认不自动连带、不复活（显式选中旧父仍可导出）；目标端孤立/无需被连带的不相关会话不受影响 |
+| B-2 | `BUNDLE_CLOSURE` | `origin='subagent'` / `'side'` 谱系会话、`header.parentSession` 与 `manifest.sessions[].parentSessionId` / `origin` | 默认连带 `side`/`subagent` 谱系及普通 fork 链；导出写 `parentSessionId`/`origin`；导入按包内/目标 ID 映射重建父子归属，`side`/`subagent` 的 UI 分组与父归属不丢；`rewind` 旧父默认不自动连带、不复活（显式选中旧父仍可导出）；增量接力时父会话因目标机已存在且可读而被 `skip`，新子/`side`/fork 会话照常导入并挂接目标机既有父会话；仅当父既不在本次写入集也不存在于目标机可用会话集时，子会话才降级为 `skip`（`reason: 'missing-parent'`）并写入警告；目标端孤立/无需被连带的不相关会话不受影响 |
 | B-3 | `BUNDLE_CLOSURE` | 事件中全部 `attachment.attachmentId`（`sha256:*`）引用的附件对象 | 按引用收集并复制 `attachments/v1/{objects,file-objects,files}` 下对应对象（同内容只存一份）；覆盖消息、工具结果、PTC 子调用等所有事件中的附件引用；缺失对象单独报告、不阻断其他内容（FR-13） |
 | B-4 | `BUNDLE_CLOSURE` | 会话与工作区/附件之间的归属关系 | 导入时按 `workspaceKey` 归入目标工作区；未分组会话按 R-1 归入 `_ungrouped` 且不登记工作区；deliverables/attachments 关系随 R-6/B-3 恢复 |
 | V-1 | `VERBATIM` | 对话表面事件：`user/message`、`assistant/message`、`system/message`、`developer/message`、`assistant/attempt`（及 `agent/inbox/spliced` 等入箱记录） | 日志记录与内容块原样保留；其中自然语言源机路径按 E-1 不改写，附件引用由 B-3 闭合 |
@@ -343,22 +343,23 @@
 - 勾工作区 = 选中该工作区记录 + 默认全选其下未归档对话；用户可再取消个别对话，工作区行变为“部分选中”。
 - 只勾部分对话时，仍会带上该工作区的元数据（用于导入后正确归组），但**不带项目文件**。
 - “含项目文件”是**全局一个开关**（不是每个工作区一个）：同一类决策只问一次；开关旁实时显示 `约 840 MB`。
-- 联动：未选中任何工作区时文件开关自动置灰；勾选工作区时默认打开。
+- 联动（v2.1，ADR-0026）：所选会话关联的已登记工作区数为 `0` 时文件开关置灰（`disabled`，提示「所选对话未关联项目文件夹」）；用户尚未手动切换过该开关时，首次勾选任一工作区行或其下对话使关联工作区数 `> 0`，自动打开文件开关并防抖触发目录体积估算；一旦用户手动切换过，后续增减会话均尊重用户选择，不再强行改写。
 
 **组织状态的采集（v2.0，ADR-0025；Gap G-3）**：
 
 - 每个被选中的会话（来自工作区的对话、`side`/`subagent` 谱系或未分组对话）除标题/时间外，同时记录源端 DSH 的置顶（`pinned`）与归档（`archived`）布尔状态；对应 DSH 工作区全局集合 `global.pinnedSessionIds` / `global.archivedSessionIds`（Web UI 走原生工作区服务，CLI 走 `<DSH_HOME>/storages/workspace.json`，见 FR-3/FR-14）。
-- 打开「显示已归档」后，可显式勾选已归档对话；被选中的归档对话在 manifest 中 `archived: true`。未选中/缺省为 `false`；置顶与归档相互独立，均不改变会话在树中的归属与是否默认勾选。
+- 打开「显示已归档」后，可显式勾选已归档对话；被选中的归档对话在 manifest 中 `archived: true`。未选中/缺省为 `false`；置顶不改变会话在树中的归属与是否默认勾选。工作区行级「全选」默认仍只全选未归档会话，避免误把陈旧归档对话打包。DSH `@deepseek-ai/dsh-workspace` 不变量要求 `global.pinnedSessionIds` 与 `global.archivedSessionIds` 互斥、归档会话保留在 `workspace.sessionIds` 中；导入端仅对本次实际写入集合按 `archived` 优先于 `pinned` 的规则互斥合并（见 FR-10）。
 - 置顶不改变“工作区 → 对话”的勾选层级（仍按工作区默认全选其未归档对话；置顶会话只是原生排序在前）；不新增第三类主界面控制（NFR-1.5）。
 - 未归入工作区的对话同样可勾选；其落点与独立视图规则见 FR-8（不再沿用“保留源 cwd”的旧行为）。
 
 **底部固定栏**（始终可见）：
 
 ```
-已选 1 个工作区 · 3 个对话 · 含项目文件约 840 MB（总计约 862 MB）
+已选 M 个工作区 · N 个对话 · 含项目文件约 X MB（默认含对话附件）
 [ 开始打包 ]   [高级选项]
 ```
 
+- 底部固定摘要栏零术语直白提示（v2.1，ADR-0026）：`includeFiles = true` → `已选 M 个工作区 · N 个对话 · 含项目文件约 X MB（默认含对话附件）`；`includeFiles = false` 且 `M > 0` → `已选 N 个对话（保留 M 个工作区归组，不含项目代码文件）`；`includeFiles = false` 且 `M = 0` → `已选 N 个未分组对话（默认含对话附件）`。
 - 未选中任何内容时主按钮禁用，提示“至少选择一个对话，或勾选一个工作区并打开项目文件”。
 - 大小估算 300ms 内更新；大工作区只做一次元数据扫描并缓存。
 
@@ -369,7 +370,7 @@
 
 **「仅工作区」模式（v1.2 新增，ADR-0015）**：
 
-- 导出页顶部提供模式切换：「对话 + 工作区」（默认）/「仅工作区」；
+- 导出页顶部提供双入口模式切换（v2.1，ADR-0026 修正文案）：「按对话与工作区选择（默认）」/「仅空工作区或项目文件」（`mode = 'workspaces'`）；
 - 「仅工作区」模式只列出工作区（含空文件夹工作区），导出工作区内容与目录结构（`mode='workspaces'`、`sessions=[]`），不导出任何对话；
 - 至少选择一个工作区才能开始导出；导入端按空工作区登记（见 FR-8）。
 
@@ -396,6 +397,8 @@
 | 跨平台预检 | 高级折叠 | 开；只在有风险时主界面显示一行摘要 |
 | 附件 | 高级折叠 | 开 |
 | 机器名、校验和、并发 | 高级折叠 | 记录机器名 / 包级校验 / 自动 |
+
+**默认开启契约（v2.1，ADR-0026）**：Web UI、Host、CLI 统一默认 `attachments = true`（Host 判定 `options.attachments !== false`；高级折叠或 CLI `--no-attachments` 显式关闭），消除「与 FR-2 默认含附件矛盾」的静默丢图片/文档漂移。同时，Web UI、Host、CLI 只要会话规范化 `cwd` 命中源端已登记工作区，无论 `includeFiles` 开或关都写出 `session.workspaceKey` 与对应 `manifest.workspaces[]` 记录（真实 `workspace.title` 与原生顺序）；`includeFiles === false` 时该条目 `fileCount = 0`、`sizeBytes = 0`，不写 `workspaces/<key>/files/*`，`manifest.mode = 'sessions'`（G-5）。
 
 ### FR-5 打包执行与进度（v1.9 恢复进度与取消，ADR-0021）
 
@@ -424,6 +427,7 @@
 - **目标落点与冲突来自 `planImportTargets` 的规划结果**（v1.8）：预览给出的目标路径与 `标题 (n)` 即为真实导入落点，不再另行推导；预览与导入调用同一函数（v1.9 强化，ADR-0022）。
 - 来源机器名：manifest 可选字段 `machineName`，导出侧默认写入、`--no-machine-name` 关闭；旧包显示「未知」（v1.9，ADR-0022）。
 - v2.0：预览应显示未分组会话的落点 `<目标目录>/_ungrouped`（独立条目，不列为工作区）与置顶/归档恢复数量；预览不得宣称能沿用源机 host 或源机高权限预设。
+- v2.1（ADR-0026）：选定或修改 `.dshpack` 路径或目标目录 `targetRoot` 后，前端 250 ms 防抖自动触发只读 `inspect` 预览（只读 zip 中央目录 + `manifest.json`，满足 NFR-6.5；保留手动刷新按钮兜底）；预览同时并列展示 `resolveWorkspaceTitle` 计算的计划侧栏标题（如 `proj（导入 1）`）与 `planImportTargets` 给出的物理目录路径（如 `.../proj (1)`），并独立列示 `未归入工作区 → <目标目录>/_ungrouped（N 个对话，不创建侧栏工作区）`。
 
 ### FR-8 导入：落点与路径映射（v1.2 重写，ADR-0013；v2.0 重构，ADR-0025）
 
@@ -432,6 +436,7 @@
 - 自动生成**路径映射表**：`旧路径 → 新路径`，覆盖所有会话 cwd、工作区记录。
 - 明确告知：历史消息中的旧路径文字不会改写（只影响显示，不影响继续对话）。
 - **仅对话导入**：会话归属由包内 `workspaceKey` + 目标目录决定；**未归入工作区的会话（无 `workspaceKey`）不再保留源 cwd**：导入时重绑定到 `<目标目录>/_ungrouped`。导入器自动创建该真实目录（`mkdir` 递归，路径为 `<目标目录>` 下的规范绝对路径），但**绝不将其登记进 `workspaceRegistry`**，也不在 `storages/workspace.json` 中为它创建/引用工作区记录——既满足目标机 header `cwd` 的 `isAbsolute` 与目录存在性要求、保证任意源/目标平台（含 Windows→POSIX、POSIX→Windows）可打开续写，又防止后续登记的工作区把该目录误吞并，忠实保留 DSH 的「未归入工作区」独立视图。（v2.0；Gap G-2）
+- **`_ungrouped` 落点预留双保险（v2.1，ADR-0026）**：包内存在无 `workspaceKey` 的未分组会话时，`planImportTargets` 必须先在 `reserved` 集合中预留 `<目标目录>/_ungrouped`，确保用户若真有同名 `_ungrouped` 工作区会自动顺延为 `_ungrouped (1)` 而不碰撞；移除对无 `workspaceKey` 会话按路径反查工作区挂接的旧兜底逻辑。预览与结果中独立列示 `未归入工作区 → <目标目录>/_ungrouped（N 个对话，不创建侧栏工作区）`。
 - **空工作区**：包内无会话的工作区也登记并还原文件（结果标注「暂无对话」）。`_ungrouped` 是会话落点保留目录，不是工作区；仅工作区/空工作区包不因它产生空工作区登记。
 - **结构化文件引用**：`deliverables/presented` 的 `files[].path` 改写为**工作区相对 POSIX 路径**，目标机可点击打开；`tool/call`、`tool/result`（与 `tool/result` 同词表的 `tool/ptc-dispatch`）的 `data.meta.cwd` 映射到目标会话 cwd（ADR-0017 补充；`deliverables` 改为相对 POSIX 的现行口径见 ADR-0025）。历史消息正文、工具 `arguments` 与结果 `message`/stdout/stderr 不改（VERBATIM、E-1）。
 - **工作目录事件**：`working-directory/change`（兼容 0.2.x）与 `workspace-root/change`（0.3.0+）的 `data.cwd` 均随 cwd 映射改写；`workspace-root/change.data.host` 的本地化见下。
@@ -441,7 +446,7 @@
   3. `repair` 对已导入会话沿用同一本地化口径（既有 `repair` 修复 `data.cwd` 的行为保持；host 字段/机制以 ADR-0017 补充与 ADR-0024 为基础由 ADR-0025 扩展触发条件；不再有“同 OS 跨机不处理”的例外）。
   4. 唯一不触发“跨客户端/重定位”的情形是源与目标在同一客户端/同一实例/同一机器/同一 `DSH_HOME` 且落点/工作目录完全等价（原生原地场景），此时可保持字节保真。
 - **权限状态（保留 v1.7 口径并扩展）**：源机器 `auto` 预设统一按上条归一化（不再只对跨 OS 生效），保证目标 profile 可恢复会话；三件套目标值见上。
-- **置顶与归档状态恢复（v2.0，ADR-0025；Gap G-3）**：导入端按 manifest 的 `sessions[].pinned` / `.archived`（缺省 `false`）恢复导入会话在目标 `storages/workspace.json` 的 `global.pinnedSessionIds` / `global.archivedSessionIds` 归属：`true` 则加入对应集合，`false` 则确保该会话不在对应集合。**只对本次导入（含覆盖）的会话 id 生效，绝不清空/改写目标端其它已有会话的置顶/归档状态，也不动其它会话条目**。旧包无这两个字段按缺省 `false` 导入；新包旧宿主/旧导入器不得因未知字段拒绝（§5 双向兼容）。失败/回滚遵循 FR-11 的原子提交与备份语义。
+- **置顶与归档状态恢复（v2.0，ADR-0025；v2.1 互斥合并，ADR-0026；Gap G-3）**：导入端按 manifest 的 `sessions[].pinned` / `.archived`（缺省 `false`）恢复导入会话在目标 `storages/workspace.json` 的 `global.pinnedSessionIds` / `global.archivedSessionIds` 归属。遵守 `@deepseek-ai/dsh-workspace` 不变量：两个集合互斥（归档会话移除置顶，但保留在 `workspace.sessionIds` 中）。**仅对本次实际写入（`action ∈ {'import', 'overwrite'}`）的会话 ID 集合更新**：`archived === true` → 加入 `archivedSessionIds` 并从 `pinnedSessionIds` 移除（即使输入同时为 `true` 也以 `archived` 为准）；否则 `pinned === true` → 加入 `pinnedSessionIds` 并从 `archivedSessionIds` 移除；否则均移除。`action === 'skip'` 的既有会话及目标机其它无关会话**绝对不动**，绝不清空/改写其状态。Host 与 CLI 共享纯 Node 合并原语，CLI 走 `<file>.tmp-<pid>-<uuid>` + `rename` 原子替换。旧包无这两个字段按缺省 `false` 导入；新包旧宿主/旧导入器不得因未知字段拒绝（§5 双向兼容）。失败/回滚遵循 FR-11 的原子提交与备份语义。
 - **SQLite 会话边界**：仅支持导入/覆盖默认 JSONL 会话；SQLite 托管会话在预览中标为不可覆盖（`sqlite-storage`），`skip` 不写孤儿文件，`overwrite` 在写盘前拒绝（ADR-0024）；新会话仍写 JSONL，由目标宿主懒迁移为 SQLite。
 
 ### FR-9 文件系统兼容预检与转换（v0.2 新增）
@@ -454,13 +459,14 @@
 | 大小写冲突 | 保留第一个，其余重命名加后缀；列出冲突组 |
 | 路径过长（Windows） | 尝试启用长路径；失败则跳过并报告 |
 | 符号链接 | 默认**解引用为普通文件**（体积可能变大）；可选“保留链接”或“跳过” |
-| POSIX 权限位 | POSIX→POSIX 导入按包内 **文件** mode 恢复（剥离 setuid/setgid/sticky，失败仅警告）；**目录** mode 两阶段恢复（先建可写 → 写完文件 → 深→浅 chmod）；win32 源包仅恢复文件 exec 位、目录跳过；Windows 目标忽略并记录 |
+| POSIX 权限位 | POSIX→POSIX 导入按包内 **文件** mode 恢复（`mode & 0o777`，剥离 setuid/setgid/sticky，失败仅警告）；**目录** mode 两阶段恢复（先建可写 → 写完文件 → 深→浅 chmod）；`win32 / 未知源 → POSIX` 的带 exec 位文件强制归一化为 `0755`（杜绝 `0777`），无 exec 位且首行含合法 `#!` Shebang 的文本脚本自动赋 `0755` 并记入转换报告，普通文件不 `chmod`；`POSIX → POSIX` 不做 Shebang 推断；Windows 目标忽略 POSIX 权限并聚合记录 `ignoredOnWin32` 汇总计数 |
 | 文件名编码 | 统一 UTF-8；无法解码的条目报告为跳过 |
 | 空目录 | 保留（可在清单中显示） |
 
 - 转换结果写入包内映射表，导入完成后可导出「转换报告」。
 - **默认不静默丢弃任何文件**：跳过必须出现在报告里。
 - **v1.8 实现口径（ADR-0020）**：净化对路径**每一段**生效（含目录段）；大小写冲突按目录分组追加 ` (1)`、` (2)`；Windows 长路径（>240 字符）跳过并记 `path-too-long`；导出侧越界符号链接记 `symlink-outside` 不打包；全部转换写入 `conversions`，随预览与结果返回。
+- **v2.1 权限矩阵补强（ADR-0026；G-6）**：① `win32 / 未知源 → POSIX` 文件带 exec 位（`(fileMode & 0o111) !== 0`）时一律 `chmod(target, 0o755)`，绝不透传 Windows libuv 合成的 `0o100777` 中的 `0o022` 写位；无 exec 位且非脚本文件保持目标机 `0o666 & ~umask`（默认 `0644`）。② Shebang 推断仅限目标非 win32、源为 win32 或未知源且文件原本无 exec 位：对内存中的 `file.data` 做纯内存 O(1) `hasValidShebang(buffer)` 检查（`length >= 4`、首两字节 `0x23 0x21`、首行至首个 `\n` 或前 128 字节内无 `0x00`、`#!` 后可选空白紧跟 `/`），命中则 `chmod(target, 0o755)`，计入 `modes.applied++` 与 `modes.inferredExec++`，并在 `conversions[]` 记录 `kind: 'inferred-shebang-exec'`。③ 覆盖已存在只读文件（如 `.git/objects/**` `0444`）或合并进收紧目录（`0500`/`0555`）前自动临时解锁：POSIX 目标下缺少 owner `rwx` 的已存在祖先目录临时 `chmod(dir, (st.mode & 0o777) | 0o700)` 并压入第二阶段深→浅恢复队列（最终目标 `dirMode` 取包内目录条目 `mode & 0o777`，否则保留原 `st.mode & 0o777`）；已存在只读目标文件在 `copyFile` 备份后先临时 `chmod(target, 0o600)`（Windows 为 `0o666` 清除只读属性）再 `writeFile`，写完恢复矩阵规定的最终 `mode`。④ `* → win32` 不对带 exec 位或受限权限位的条目 `chmod`，聚合计数 `modes.ignoredOnWin32++` 并在转换报告/结果输出一行汇总。⑤ 源 `mode & 0o7000 !== 0` 时额外计入 `modes.strippedSpecialBits++`。
 - v2.0（EQ-4）：`_ungrouped` 等落点目录与普通目录同样经过目标 OS 合法性/路径净化；文件、空目录、`.git`、POSIX 权限位与特权位剥离属于等价内容，受限项必须确定性转换并 100% 入报告（E-4）。
 
 ### FR-10 冲突处理（v1.2 重写，ADR-0013/ADR-0014）
@@ -471,11 +477,12 @@
 - 工作区同路径已存在：复用/合并；文件同名覆盖并统计。
 - 覆盖前自动备份到 `<DSH_HOME>/dsh-pack-and-go-backup/<时间戳>/`（v1.8：工作区文件覆盖同样需要备份，路径 `workspaces/<相对路径>`；备份失败则拒绝覆盖）。
 - v2.0：被覆盖会话的置顶/归档按 FR-8 仅对该会话 id 应用 manifest 值；其它已有会话的组织状态保持不动；SQLite 会话按 FR-8 边界拒绝覆盖。
+- v2.1（ADR-0026）：① 增量接力父子谱系——导入规划区分「父会话本次被 `skip`」的两种成因：`origin === 'rewind'` 的子会话放行；父本次 `action ∈ {'import', 'overwrite'}` 放行；父本次 `action === 'skip'` 且父会话在目标机可用会话集中已存在（`existingIds.has(parentId)`）放行新子/`side`/fork 会话并挂接目标机既有父会话；仅当父既不在本次写入集也不存在于目标机可用会话集时，子会话降级为 `skip`（`reason: 'missing-parent'`）并写入警告。② 置顶/归档互斥原子合并见 FR-8，`archived` 优先于 `pinned`，`skip` 会话与无关会话绝不触碰。
 
 ### FR-11 执行与进度（v1.9 恢复进度与取消，ADR-0021）
 
 阶段：`verify → preflight → restore-sessions → restore-attachments → restore-workspaces → register → done`（`IMPORT_STAGES`）。
-进度、已用时间与取消同 FR-5；覆盖策略在发起前二次确认（ADR-0022）。
+进度、已用时间与取消同 FR-5；覆盖策略在发起前二次确认（ADR-0022）。**覆盖二次确认防绕过（v2.1，ADR-0026）**：当 `importConflictMode === 'overwrite'` 且发起导入时当前 `(packPath, targetRoot)` 无有效 `preview`，前端必须先 `await inspect` 拿到真实冲突清单，冲突数 `> 0` 时强制弹出二次确认框，不得以 `preview === null` 放行；无冲突时按既有无冲突路径继续。自动预览的 250 ms 防抖与竞态请求序号丢弃过期响应规则见 FR-7。
 不删除任何现有文件；写入采用暂存目录 + 目录级 rename 原子提交（v1.8，ADR-0019）：中途失败删除暂存并回滚已覆盖文件，不留半成品。
 v2.0：置顶/归档的恢复写入目标 `storages/workspace.json` 时须并入同一原子单元/失败回滚（与 `register` 阶段一致性），失败不得留下“会话已导入但状态半写入”的不可追溯状态；`_ungrouped` 目录创建为可重入幂等；会话日志、附件、文件、注册表与组织状态的最终结果全部符合 EQ-1~EQ-5。
 
@@ -500,6 +507,7 @@ v2.0：置顶/归档的恢复写入目标 `storages/workspace.json` 时须并入
   3. 支持可选携带工作区文件（如 `--include-files`；具体选项名/既有参数兼容以 ADR/实现为准）；既有无该选项的调用行为不变：仅导对话不自动打包项目文件；
   4. **100% 保持既有 CLI 命令与参数兼容**：既有 `export`/`import`/`repair` 的调用方式、选项名、默认语义、退出码含义、错误码只增不改义；新能力以可选参数或新能力默认增强（不破坏旧调用）方式提供；`import` 消费 CLI 包与 Web UI 包走同一导入核心。
 - **核心改写管道（v2.0 规格口径；G-4 后半）**：会话改写层收敛为**单趟重绑定管道**——解码一次 / 识别 Header 与事件帧 / 统一生成 `旧路径→新路径` 映射并应用所有 `REMAP_PATH`、`LOCALIZE_ENV` 与交付物相对化 / 重编码一次；不得在多层循环中多次解析或二次改写导致漂移；历史 `VERBATIM` 内容必须字节级保持。等价性优先于“增量补丁堆叠”；当前 0.4.0 尚未满足的差项记录在 §8 G-4，由下一阶段设计与代码重构销账。
+- **增量接力父子规则（v2.1，ADR-0026 部分修订 ADR-0014 决策 10）**：默认 `skip` 冲突策略下做二次增量接力导入时，只要父会话因目标机已存在且可读而被 `skip`，源端在既有主会话下新开的 `side` / `subagent` / fork 会话照常导入并挂接；`rewind` 子会话放行（B-2 本就不连带废弃旧父）。仅当父既不在本次写入集也不存在于目标机可用会话集时，子会话才降级为 `skip`（`reason: 'missing-parent'`）并报告警告（G-5）。
 
 ### FR-15 错误与恢复（v0.2 增补）
 
@@ -528,15 +536,21 @@ v2.0：置顶/归档的恢复写入目标 `storages/workspace.json` 时须并入
                     │ ▸ [ ] unname            F:\…\unname      5 个对话  │
                     │ ▸ [ ] 未归入工作区（2 个对话）                     │
                     ├──────────────────────────────────────────────────┤
-                    │ [✓] 同时打包项目文件  约 840 MB                    │
-                    │ 已选 1 个工作区 · 3 个对话 · 共约 862 MB           │
+                    │ [✓] 同时打包项目文件（includeFiles） 约 840 MB     │
+                    │ 已选 1 个工作区 · 3 个对话 · 含项目文件约 840 MB    │
+                    │ （默认含对话附件）                                 │
                     │ [ 开始打包 ]   [高级选项]                          │
                     └──────────────────────────────────────────────────┘
 
-导出：勾工作区（默认全选对话）→ 取消个别对话 →（可选）开关项目文件 → 开始
+导出：顶部「按对话与工作区选择（默认）」/「仅空工作区或项目文件」→ 勾工作区（默认全选未归档对话）
+      → 取消个别对话 → 首次勾选工作区自动打开「同时打包项目文件」（手动切换后尊重用户选择）→ 开始
       勾工作区 → 行内「只带文件」= 仅工作区
       只勾对话 → 仅对话
-导入：拖入包 → 校验 → 一行摘要（含 N 个对话、M 个工作区、来源平台）→ 开始导入
+底部摘要三态：含项目文件 →「已选 M 个工作区 · N 个对话 · 含项目文件约 X MB（默认含对话附件）」；
+      不含文件且 M>0 →「已选 N 个对话（保留 M 个工作区归组，不含项目代码文件）」；
+      未分组（M=0）→「已选 N 个未分组对话（默认含对话附件）」
+导入：拖入包或改目标目录 → 250 ms 防抖自动只读预览（可手动刷新）→ 一行摘要（含 N 个对话、M 个工作区、来源平台）→ 开始导入
+      覆盖模式必须先拿到当前 (packPath, targetRoot) 的有效预览，冲突数 > 0 时强制二次确认
       落点 / 冲突 / 转换默认自动，异常时才出现「查看 / 更改」
 ```
 
@@ -589,9 +603,9 @@ v2.0：置顶/归档的恢复写入目标 `storages/workspace.json` 时须并入
 - **DSH 版本**：manifest 记录 DSH 版本 + 会话格式版本；目标版本过旧时拒绝并提示“请升级 DSH”，不静默降级。
 - **会话格式**：v4 写入；读取历史包时若目标支持迁移链则可用，否则提示。
 - **路径**：所有包内路径用 `/` 分隔；导入时按目标平台重建；manifest 保留原始路径字符串用于显示。
-- **文件**：保留 POSIX 权限位与 mtime（格式支持时）；Windows→POSIX 的 exec 位默认 644，脚本可手动 `chmod`。
+- **文件**：保留 POSIX 权限位与 mtime（格式支持时）；`POSIX → POSIX` 按包内 `mode & 0o777` 保真（剥离特权位，不推断 Shebang）；`win32 / 未知源 → POSIX` 的带 exec 位文件强制归一化为 `0755`（绝不 `0777`），无 exec 位而首行含合法 `#!` Shebang 的文本脚本自动赋 `0755` 并记入转换报告，普通文件保持目标机 `0o666 & ~umask`（默认 `0644`）；覆盖只读文件（如 `.git/objects`）或合并进收紧目录（`0500`/`0555`）前自动临时解锁写权限并在写后恢复目标权限；Windows 目标忽略 POSIX 权限并聚合记录 `modes.ignoredOnWin32` 汇总计数（v2.1，ADR-0026；G-6）。
 - **Node/Electron**：zstd 使用运行时内置能力，启动时做特性检测；缺失时降级为“不压缩 + 提示”。
-- **v2.0 包/接口兼容**：包格式字段只增（`pinned` / `archived` / `parentSessionId` / `origin` 为 `sessions[]` 可选字段），`schemaVersion` 保持 2；新旧包双向兼容；既有 CLI 命令/参数、`/api/mover/exec` 既有 action 与错误码只增不删不改义；零外部运行时依赖。
+- **v2.0/v2.1 包/接口兼容**：包格式字段只增（`pinned` / `archived` / `parentSessionId` / `origin` 为 `sessions[]` 可选字段），`schemaVersion` 保持 2；新旧包双向兼容；既有 CLI 命令/参数、`/api/mover/exec` 既有 action、`E_*` / `PACK_INVALID` 错误码与 `EXPORT_STAGES` / `IMPORT_STAGES` 进度阶段名只增不删不改义；零外部运行时依赖（仅 Node.js `^24.22.3 || >=26.13.1` 内置 API）。
 
 ### NFR-6 可靠性（沿用 v0.1）
 
@@ -714,7 +728,7 @@ workspaces/
 ## 6. 验收标准（可测试）
 
 > 验收以“目标机原生等价性”为北极星，按 EQ-1~EQ-5 与性能/安全/可靠性分组。所有跨平台/跨机 E2E 必须在**一次性 `DSH_HOME`**（`%TEMP%` 或 `/tmp`）中运行，禁止使用真实 `~/.dsh`；每组验收需保留可复查证据（命令、JSON 断言、headless 投影输出、转换报告或截图）。
-> **§8 的 G-1~G-4 是 0.4.0 已知未满足项**：本清单是 v2.0 规格的验收目标，未销账前相应条目标注「当前 0.4.0 未通过（G-*）」，不得伪造通过。
+> **§8 的 G-1~G-6 是 0.4.0 已知未满足项**：本清单是 v2.1 规格的验收目标，未销账前相应条目标注「当前 0.4.0 未通过（G-*）」，不得伪造通过。
 
 ### 6.1 EQ-1 视图与组织等价
 
@@ -743,7 +757,7 @@ workspaces/
 
 1. **文件、目录与 `.git`**：工作区普通文件内容与结构还原；空目录保留并可在清单显示；`.git` 按 FR-4 默认保留；空工作区也登记并还原文件，结果标注「暂无对话」。
 2. **跨平台预检**：含 Windows 非法文件名的包 → 预检报告并自动安全重命名（每段净化）；POSIX 大小写冲突包 → 冲突被检测并按目录分组重命名 ` (n)`；长路径（>240）跳过并记 `path-too-long`；越界符号链接导出侧记 `symlink-outside` 不打包；每条转换都在转换报告/`conversions` 中逐项列出，**零静默丢弃**。
-3. **POSIX 权限位与特权位**：POSIX→POSIX 导入按包内文件 mode 恢复，只保留低 9 位，剥离 setuid/setgid/sticky，失败仅警告不阻断；目录 mode 两阶段恢复（先可写 → 写完文件 → 深→浅 chmod），同样剥离特权位、失败仅 warning；win32 源包仅恢复文件 exec 位、目录跳过；Windows 目标忽略并记录并写入报告。
+3. **POSIX 权限位与特权位（v2.1，ADR-0026）**：POSIX→POSIX 导入按包内文件 `mode & 0o777` 恢复，剥离 setuid/setgid/sticky，失败仅警告不阻断，且不做 Shebang 推断；`win32 / 未知源 → POSIX` 的带 exec 位文件强制归一化为 `0755`（杜绝 `0777` 全局可写），原无 exec 位而首行含合法 `#!` Shebang 的文本脚本自动赋 `0755` 并在转换报告记 `kind: 'inferred-shebang-exec'`（`modes.inferredExec++`），普通无 exec 位文件保持目标机默认 `0644`；目录 mode 两阶段恢复（先可写 → 写完文件 → 深→浅 chmod），同样剥离特权位、失败仅 warning；覆盖已存在只读文件（如 `.git/objects/**` `0444`）或合并进收紧目录（`0500`/`0555`）前自动临时解锁（文件 `0600`，Windows `0666` 清只读属性；目录补 owner `rwx` 并压入深→浅恢复队列），写完再施加矩阵规定的最终 mode；`* → win32` 忽略 POSIX 权限并聚合记录 `modes.ignoredOnWin32++`，在转换报告/结果输出一行汇总（写入报告）；特权位剥离额外计入 `modes.strippedSpecialBits`。
 4. **确定性**：同一输入、同一目标平台重复运行得到相同转换结果与清单；转换报告覆盖每一个被重命名/跳过/解引用/忽略的条目且不含文件内容。
 
 ### 6.5 EQ-5 双入口采集等价（CLI & Web UI Parity，v2.0 增补，G-4）
@@ -812,9 +826,9 @@ workspaces/
 
 ---
 
-## 8. v2.0 规格与 0.4.0 现行实现待对齐差项表（Gap Matrix）
+## 8. v2.1 规格与 0.4.0 现行实现待对齐差项表（Gap Matrix）
 
-> 说明：本阶段是**需求规格重构**，`docs/DESIGN.md`、`docs/UPSTREAM-COMPAT.md` 与 `src/` 等非本阶段范围文件未改。下表如实列出当前 `dsh-pack-and-go@0.4.0` 实现尚未满足 v2.0 的增量差项（仅此 4 项），供下一阶段设计与代码重构逐项销账：每项均须先明确设计/测试，再以自动化证据关闭并更新本表；关闭前不得在验收中宣称通过。三大维护期兼容契约（`SCHEMA_VERSION=2` 双向兼容、接口/错误码只增不删不改义、零外部依赖）保持不变。
+> 说明：`docs/DESIGN.md` 已按本规格全量重构为技术设计规范。下表如实列出当前 `dsh-pack-and-go@0.4.0` 实现尚未满足 v2.1 的增量差项（共 6 项：`G-1` ~ `G-4` 沿用 v2.0 编号与销账门槛，`G-5` / `G-6` 由 ADR-0026 新增），供下一阶段设计与代码重构逐项销账：每项均须先明确设计/测试，再以自动化证据关闭并更新本表；关闭前不得在验收中宣称通过。三大维护期兼容契约（`SCHEMA_VERSION=2` 双向兼容、接口/错误码只增不删不改义、零外部依赖）保持不变。
 
 | 编号 | 对应 v2.0 规格 | 当前 `0.4.0` 实现差项（现状） | 违反的等价判据 / 风险 | 下一阶段销账门槛（可验证） |
 |---|---|---|---|---|
@@ -823,19 +837,27 @@ workspaces/
 | **G-3** | §1.1 EQ-1、§1.2 B-1、FR-2/FR-3/FR-7/FR-8/FR-14、§5.2.1、§6.1 | `manifest.sessions[]` 与导出/导入链路尚未采集和恢复 `pinned` / `archived` 状态（无字段、无写出，也无目标 `storages/workspace.json` 的 `global.pinnedSessionIds`/`archivedSessionIds` 恢复） | EQ-1 视图与组织等价：导入后置顶/归档丢失；或粗暴恢复会覆盖目标其它既有会话状态 | 在 `schemaVersion=2` 不升级下，于 `manifest.sessions[]` 增可选 `pinned?: boolean`、`archived?: boolean`（缺省 `false`）；Web UI 与 CLI 导出均从原生状态/`workspace.json` 采集并写字段；导入只按 manifest 恢复本次导入（含覆盖）会话在目标全局集合的成员关系，不触碰其它会话；旧包缺省 `false` 可导入、新包旧导入器不拒绝；单测/E2E 验证源有 pin/archive、目标预置其它会话不受影响、旧包兼容 |
 | **G-4** | §1.1 EQ-5、§1.2 B-2/B-3、FR-3/FR-13/FR-14、§6.5 | CLI `export` 尚未关联 `<DSH_HOME>/storages/workspace.json`；未默认连带 `side`/`subagent` 谱系与事件引用附件；未支持 `--include-files`（可选携带工作区文件）；核心会话改写层尚待收敛为**单趟重绑定管道**（多趟/分散改写路径的漂移风险） | EQ-5 双入口采集等价：CLI 包导入后缺工作区元数据/组织状态/谱系/附件，无法达到桌面 Web UI 导出包同等的可复现、可续写体验；改写管道不统一会放大 G-1/G-2 与后续宿主适配的漂移 | CLI 默认读取 `workspace.json` 的元数据与 `pinned`/`archived`，默认连带 `side`/`subagent` 谱系与全部被引用附件（B-3），提供可选 `--include-files`；既有 CLI 命令/参数/默认语义/退出码/错误码保持兼容（只增不改义）；同一实现单趟完成 Header/事件/交付物/本地化重绑定且历史 `VERBATIM` 字节保真；CLI 导出的包在桌面端一次性 `DSH_HOME` 导入后复现工作区、置顶/归档、谱系、附件与续写，并与 Web UI 同范围包做语义闭包对比；单测/E2E 回归通过 |
 
-**销账状态**：G-1、G-2、G-3、G-4 均为 **Open（待下一阶段 `DESIGN` / `UPSTREAM-COMPAT` / 核心代码重构）**。本表本身不修改现行行为；0.4.0 的历史兼容行为（历史包可导入、接口/错误码兼容、零外部依赖）继续有效，下一阶段任何修复必须附带测试并更新本表与 DEVLOG。
+| **G-5** | §1.1 EQ-1/EQ-5、§1.2 B-2/B-3、FR-2/FR-4/FR-5/FR-7/FR-10/FR-11/FR-14、§6.1/§6.5、ADR-0026 | ① `host/commands.js` 仅在 `includeFiles === true` 时写 `manifest.workspaces[]` 与 `session.workspaceKey`，且标题取 `basename(cwd)` 而非真实 `workspace.title`，不带项目文件导出对话即丢工作区归组；② `client.js` 的 `includeAttachments` 默认 `false`、`commands.js` 仅在 `options.attachments === true` 时采集附件，与 FR-4 默认开矛盾；③ Web UI 无 `includeFiles` 三态智能联动，顶部双入口文案与底部摘要仍为旧版；④ `preflightWorkspace` 在 zip 写完后才二次遍历磁盘（且 `exportWorkspacesOnly` 漏跑预检）；⑤ 导入端需手动点预览，`preview === null` 直接以 `overwrite` 开始导入会绕过覆盖二次确认；⑥ `plan-import.js` 只要父会话本次 `action === 'skip'` 就级联跳过所有子会话，已存在父之下的新 `side`/`subagent`/fork 被静默跳过；⑦ `planImportTargets` 未预留 `_ungrouped`，`commands.js` 仍保留无 `workspaceKey` 会话按路径反查工作区挂接的旧兜底；⑧ 预览未并列展示计划侧栏标题与物理目录；⑨ `pinned`/`archived` 未按互斥不变量仅对实际写入集合原子合并 | EQ-1/EQ-5：组织归属、附件、增量接力会话与覆盖确认缺失或被旁路；未分组会话可能被误吞并或误登记；`skip` 与无关会话的组织状态可能被改写 | Phase 3 逐项销账并测试：① `includeFiles === false` 导出仍写真实标题与源端顺序的工作区元数据（`fileCount: 0`、`sizeBytes: 0`、无 `workspaces/<key>/files/*`、`manifest.mode = 'sessions'`），导入按元数据建/复用目录归组且不覆盖已有项目文件；② Web UI/Host/CLI 统一 `attachments = true`（`options.attachments !== false`，CLI `--no-attachments`/高级显式关闭），全事件附件闭包、缺失单独报告不阻断；③ UI 三态联动（0 工作区置灰提示「所选对话未关联项目文件夹」/未手动切换首次勾选自动开并防抖估体积/手动记忆 `userTouchedIncludeFiles`）+ 双入口新文案 + 三态摘要文案 + 打开「显示已归档」可显式勾选归档会话而工作区全选仍只选未归档；④ `EXPORT_STAGES` 顺序 `scan → preflight → pack-sessions → pack-workspaces → verify → done`，单次 `scanWorkspace` 后基于内存条目预检、覆盖 `pack-sessions`/`pack-workspaces` 两模式、预检先于任何打包阶段（磁盘扫描计数断言）；⑤ 选包/改 `targetRoot` 后 250 ms 防抖自动只读 `inspect`（保留手动刷新、竞态序号丢弃过期响应），`overwrite` 发起导入时无有效 `(packPath, targetRoot)` 预览则先 `await inspect`、冲突数 `> 0` 强制二次确认（含 `preview === null` 路径单测）；⑥ `plan-import` 接力矩阵：子 `origin === 'rewind'` 放行，父 `action ∈ {'import','overwrite'}` 放行，父 `skip` 且 `existingIds.has(parentId)` 放行新子/`side`/fork 并挂接目标机既有父，仅父既不写入也不在目标机时降级 `skip`（`reason: 'missing-parent'`）并告警；⑦ `_ungrouped` 在 `planImportTargets` 的 `reserved` 预置（用户同名工作区顺延 `_ungrouped (1)`），无 `workspaceKey` 映射 `<targetRoot>/_ungrouped`、写入幂等 `mkdir`、绝不登记、无路径反查兜底，预览与结果独立列示 `未归入工作区 → <targetRoot>/_ungrouped（N 个对话，不创建侧栏工作区）`；⑧ 预览并列 `resolveWorkspaceTitle` 侧栏名（如 `proj（导入 1）`）与 `planImportTargets` 物理目录（如 `.../proj (1)`）；⑨ `pinned`/`archived` 仅对本次 `action ∈ {'import','overwrite'}` 的写入集合互斥合并（`archived` 优先并移出 `pinned`、`skip` 与无关会话绝不动），Host/CLI 共享纯 Node 合并原语，CLI 用 `<file>.tmp-<pid>-<uuid>` + `rename` 原子替换；以单元测试 + 一次性 `DSH_HOME` E2E + 真实宿主 boot 回归关闭并更新本表与 DEVLOG |
+| **G-6** | §1.1 EQ-4/EQ-5、§1.2、FR-9、NFR-5、§6.4.3、ADR-0026 | ① `core/workspaces.js` 对 `sourcePlatform === 'win32'` 且 `(fileMode & 0o111) !== 0` 的文件执行 `chmod(target, fileMode & 0o777)`，把 Windows libuv 合成的 `0o100777` 落盘为 `0777`（world-writable）；② 未对 `win32 / 未知源 → POSIX` 的 `#!` 文本脚本推断 `0755`；③ 覆盖只读文件（如 `.git/objects/**` `0444`）或合并进收紧目录（`0500`/`0555`）缺写前临时解锁，导致 `EACCES`/`EPERM`；④ `* → win32` 忽略 POSIX 权限时没有聚合计数 `modes.ignoredOnWin32` 与一行汇总；⑤ 特权位剥离未单独计入 `modes.strippedSpecialBits` | EQ-4：跨平台文件安全（全局可写）与可恢复性（只读/收紧目录崩溃、Windows 脚本不可执行）不等价；忽略权限不可追溯 | Phase 3 逐项销账并测试：① `win32 / 未知源 → POSIX` 带 exec 位文件一律 `chmod(target, 0o755)`（断言最终 mode 非 `0777`、group/other 无写位），无 exec 位普通文件不 `chmod` 并保持 `0o666 & ~umask`（默认 `0644`）；② `hasValidShebang(buffer)` 纯内存 O(1)（`length >= 4`、首两字节 `0x23 0x21`、首行至首个 `\n` 或前 128 字节无 `0x00`、`#!` 后可选空白紧跟 `/`）命中则 `chmod(target, 0o755)`、`modes.applied++`、`modes.inferredExec++`、`conversions[]` 记 `kind: 'inferred-shebang-exec'`；`POSIX → POSIX` 不推断、按源 `mode & 0o777` 保真（源 `0644` 脚本保持 `0644`）；③ 覆盖 `.git/objects` 只读文件与合并进 `0500`/`0555` 目录成功：POSIX 目标对缺 owner `rwx` 的已存在祖先目录临时 `chmod(dir, (st.mode & 0o777) | 0o700)` 并压入第二阶段深→浅恢复队列（最终 `dirMode` 取包内目录条目 `mode & 0o777`，否则保留原 `st.mode & 0o777`）；已存在只读文件在 `copyFile` 备份后先临时 `chmod(target, 0o600)`（Windows 为 `0o666` 清只读属性）再 `writeFile`，写完施加矩阵最终 `mode`；④ `* → win32` 对带 exec 位或受限权限位的条目不 `chmod`，`modes.ignoredOnWin32++` 聚合并在转换报告/结果输出一行汇总；⑤ 源 `mode & 0o7000 !== 0` 额外 `modes.strippedSpecialBits++`，最终 mode 恒取 `mode & 0o777`；失败仅 warning 不阻断且进报告；以 POSIX 权限断言单测（Windows 宿主跳过 POSIX 断言并覆盖 `ignoredOnWin32`）+ 跨平台 E2E + 转换报告断言关闭并更新本表与 DEVLOG |
+
+**销账状态**：G-1、G-2、G-3、G-4、G-5、G-6 均为 **Open（待 Phase 3 `src/` 核心重构实现并由测试销账）**。本表本身不修改现行行为；0.4.0 的历史兼容行为（历史包可导入、接口/错误码兼容、零外部依赖）继续有效，任何修复必须附带测试并更新本表与 DEVLOG。
 
 ---
 
-## 附录：ADR 索引指针与版本演进史（v0.2–v2.0）
+## 附录：ADR 索引指针与版本演进史（v0.2–v2.1）
 
 ### ADR 决策真源
 
-完整 ADR 速查索引、决策背景、取舍与后果统一维护在 [docs/DECISIONS.md](DECISIONS.md)（避免双份维护漂移）；本版核心架构决策见 `ADR-0025`。
+完整 ADR 速查索引、决策背景、取舍与后果统一维护在 [docs/DECISIONS.md](DECISIONS.md)（避免双份维护漂移）；本版核心架构决策见 `ADR-0025` 与 `ADR-0026`。
 
-### 版本演进史（v0.2–v2.0）
+### 版本演进史（v0.2–v2.1）
 
-> 历史演进记录（由正文顶部迁至此处，内容保留原貌）：v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013/0014/0015 驱动；v1.3/v1.4 由 ADR-0016 B1/B2 驱动；v1.5/v1.6/v1.7 由 ADR-0017 系列驱动；v1.8 由 ADR-0019/0020 驱动；v1.9 由 ADR-0021/0022 驱动；v1.10 由 ADR-0024 驱动；v2.0 由 ADR-0025 驱动。
+> 历史演进记录（由正文顶部迁至此处，内容保留原貌）：v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013/0014/0015 驱动；v1.3/v1.4 由 ADR-0016 B1/B2 驱动；v1.5/v1.6/v1.7 由 ADR-0017 系列驱动；v1.8 由 ADR-0019/0020 驱动；v1.9 由 ADR-0021/0022 驱动；v1.10 由 ADR-0024 驱动；v2.0 由 ADR-0025 驱动；v2.1 由 ADR-0026 驱动。
+
+### v2.1（相对 v2.0，2026-12-23，ADR-0026）
+
+- **交互理解成本与跨平台体验（ADR-0026）**：① 导出侧工作区归组元数据与项目文件实体解耦——`includeFiles` 开关不影响 `session.workspaceKey` 与 `manifest.workspaces[]`（真实标题与源端顺序），关闭时 `fileCount: 0` / `sizeBytes: 0` 且 `manifest.mode = 'sessions'`；Web UI/Host/CLI 统一 `attachments = true`；Web UI 双入口文案修正为「按对话与工作区选择（默认）」/「仅空工作区或项目文件」，`includeFiles` 三态智能联动与底部零术语三态摘要；打开「显示已归档」可显式勾选归档会话而工作区全选仅选未归档；单次扫描 + 预检前置（覆盖两模式）。② 导入侧自动轻量预览（250 ms 防抖只读中央目录 + `manifest.json`，保留手动刷新与竞态丢弃）与 `overwrite` 二次确认防绕过；增量接力中父会话因目标机已存在且可读而被 `skip` 时放行新子/`side`/fork 并挂接（修订 ADR-0014 决策 10，`rewind` 及缺失父规则保留）；`_ungrouped` 预留 + 映射 + 幂等建目录 + 绝不登记 + 移除路径反查兜底，预览/结果独立列示；侧栏标题（导入 N）与物理目录 (n) 同屏并列；`pinned`/`archived` 仅对实际写入集合互斥原子合并（`archived` 优先）。③ 权限矩阵：`win32 / 未知源 → POSIX` 带 exec 位文件强制 `0755`（杜绝 `0777`），合法 `#!` 文本脚本推断 `0755` 并记 `inferred-shebang-exec`（`POSIX → POSIX` 不推断）；覆盖只读文件与收紧目录写前解锁并恢复；`* → win32` 聚合 `ignoredOnWin32` 汇总；特权位剥离计 `strippedSpecialBits`。
+- **规格改动面**：§1.2.1 `B-2`、FR-2/FR-4/FR-7/FR-9/FR-10/FR-11/FR-14、NFR-5、§6.4.3、§8（`G-5`/`G-6` 新增，`G-1`~`G-4` 编号与销账门槛不变）与文末演进史；§1.2.2/§1.2.3/§1.2.4 三张表及 `14 域 / 9 Header / 65 事件 / 3 origin / REMAP_PATH 6 + LOCALIZE_ENV 3 + BOUNDARY_EXCLUDE 2 + VERBATIM 54 = 65` 汇总声明逐字不变；`SCHEMA_VERSION = 2` 双向兼容、接口只增不改义、零外部运行时依赖三大契约不变。
 
 ### v2.0（相对 v1.10，2026-12-22，ADR-0025）
 

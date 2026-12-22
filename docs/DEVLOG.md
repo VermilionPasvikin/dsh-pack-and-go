@@ -317,3 +317,20 @@
 - `npm run check`、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过。
 
 **状态**：Phase 2A 验收修复全部收口，工作区干净（未 `git push`）。
+
+---
+
+## 193 · 2026-12-23 · 追加 ADR-0026 并升版 SPEC v2.1 固化交互、接力谱系与跨平台权限优化
+
+**背景**：Phase 2B 交互评审确认，现行 `0.4.0` 在导出理解成本、导入防误操作与跨平台权限矩阵上存在漂移与安全缺口：不带项目文件导出时丢失工作区归属元数据且标题取 `basename(cwd)`；附件默认关闭；导入未自动预览且 `preview === null` 可绕过 `overwrite` 二次确认；父会话已在目标机仍级联跳过新子/`side`/fork；`win32 → POSIX` 将 exec 位透传为 `0777`；无 Shebang 推断、只读覆盖与收紧目录无写前解锁、`* → win32` 无聚合忽略计数。用户已拍板将上述优化在 Phase 2B 以文档契约闭环、代码实现留给 Phase 3。
+
+**变更**
+- `docs/DECISIONS.md`：顶部速查索引追加 `ADR-0026` 行，`ADR-0014` 标注「决策 10 由 ADR-0026 修订」、`ADR-0016` 标注「由 ADR-0026 扩展 0755 归一化、Shebang 推断与只读覆盖解锁」；末尾按「背景 / 决定 / 选项与取舍 / 后果 / 关联」追加 `ADR-0026`（导出侧元数据解耦、附件默认开、三态智能联动与零术语摘要、单次扫描预检前置；导入侧自动预览与覆盖二次确认、接力谱系放行、`_ungrouped` 预留双保险、侧栏与物理目录同屏、置顶/归档互斥原子合并；权限矩阵 0755 归一化、`hasValidShebang` 推断、只读目标与收紧目录解锁、`ignoredOnWin32` 聚合、特权位剥离统计）。
+- `docs/SPEC.md`：升版 `v2.0 → v2.1`（首行标题、状态行与 ADR 指针）；按 ADR-0026 更新 §1.2.1 `B-2`、FR-2/4/7/8/9/10/11/14、交互线框、NFR-5、§6.4.3；§8 标题更新为 `v2.1` 差项表，保留 `G-1 ~ G-4` 编号与销账门槛不变，新增 `G-5`（交互与接力谱系）、`G-6`（跨平台权限）并更新销账状态；附录追加 `v2.1（相对 v2.0，2026-12-23，ADR-0026）` 演进摘要。`§1.2.2 / §1.2.3 / §1.2.4` 三张表及 `14 域 / 9 Header / 65 事件 / 3 origin / REMAP_PATH 6 + LOCALIZE_ENV 3 + BOUNDARY_EXCLUDE 2 + VERBATIM 54 = 65` 汇总声明逐字不变。
+- `README.md` / `AGENTS.md` / `docs/INDEX.md`：版本指针同步至 `SPEC v2.1`、`ADR-0001~0026`、DEVLOG 193。
+- 三大维护期兼容契约不变：`.dshpack` 保持 `SCHEMA_VERSION = 2` 双向兼容；CLI 既有选项、`/api/mover/exec` 既有 action、`E_*` / `PACK_INVALID` 错误码与 `EXPORT_STAGES` / `IMPORT_STAGES` 全部保留；零外部运行时依赖。本提交不改 `src/`、`tests/`、`scripts/`、`package.json`、`.github/` 或其它只读文档。
+
+**验证**
+- `npm run check`、`node scripts/compat/audit-context.mjs --spec-only`、三份文档相对链接检查、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过（完整输出见提交前终端记录与最终报告）。
+
+**状态**：Commit 1（`ADR-0026` + `SPEC v2.1` + 版本指针）完成；`G-1 ~ G-6` 均为 Open，代码销账与 `DESIGN.md` 全量重构由后续提交/阶段承接，未 `git push`。

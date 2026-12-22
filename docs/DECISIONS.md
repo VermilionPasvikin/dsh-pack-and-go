@@ -21,9 +21,9 @@
 | ADR-0011 | 操作入口改为 Exact Fetch 路由（`/api/mover/exec`） | Accepted | `host/exec-route`、`client` |
 | ADR-0012 | 预检默认执行 | Accepted（`--no-preflight` 可关，见 SPEC v1.8） | `host/commands`、`core/preflight` |
 | ADR-0013 | 导入模式：强制指定目录 + 跳过/覆盖 | Accepted | 导入流程、`client` |
-| ADR-0014 | 导入行为决策：迁移覆盖 + 边界规则 | Accepted | `core/import-pack`、`host/commands` |
+| ADR-0014 | 导入行为决策：迁移覆盖 + 边界规则 | Accepted（决策 10 由 ADR-0026 修订） | `core/import-pack`、`host/commands` |
 | ADR-0015 | 导出支持「仅工作区」模式 | Accepted | `host/commands`、`cli`、`client` |
-| ADR-0016 | 全权限位保真（B1 文件 + B2 目录两阶段） | Accepted | `core/workspaces`、`core/zip-*` |
+| ADR-0016 | 全权限位保真（B1 文件 + B2 目录两阶段） | Accepted（由 ADR-0026 扩展 0755 归一化、Shebang 推断与只读覆盖解锁） | `core/workspaces`、`core/zip-*` |
 | ADR-0017 | 跨平台改写 `working-directory/change` cwd | Accepted | `core/session-rewrite` |
 | ADR-0017 补充 | 重定位改写 `deliverables/presented` + `tool.meta.cwd` + `repair` | Accepted | `core/session-rewrite`、`cli` |
 | ADR-0017 补充二 | 导入/`repair` 归一化 `auto` 权限预设 | Accepted（由 ADR-0025 扩展至同平台跨机） | `core/session-rewrite`、`cli` |
@@ -35,6 +35,7 @@
 | ADR-0023 | 实现口径收敛：删除零引用实现、统一工作区标题规则 | Accepted | `core/workspace-title`、`host/register`、`cli` |
 | ADR-0024 | DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储 | Accepted | `package.json`、`core/session-rewrite`、`core/import-pack`、`host/rebuild`、`host/commands`、`cli`、`client` |
 | ADR-0025 | 需求规格 v2.0 重构：目标机原生等价性模型、未分组/置顶归档/CLI 对齐与规格自演进契约 | Accepted | docs/SPEC.md、后续 DESIGN/UPSTREAM-COMPAT/core/cli |
+| ADR-0026 | 交互理解成本与跨平台体验优化：导出智能联动、自动预览、接力谱系与权限矩阵补强 | Accepted | docs/SPEC.md、docs/DESIGN.md、后续 core/host/cli/client |
 
 ---
 
@@ -946,3 +947,53 @@ DESIGN §4/§4.1、fix-0.3.0-rc.1.md、DEVLOG 179–182。
 - 风险：后续宿主新增持久化域/事件若未触发 §7 信号与 ADR，规格会再次滞后；以 `scripts/check.mjs` 的版本校验与 UPSTREAM-COMPAT 巡检作为门禁。
 
 **关联**：ADR-0005、ADR-0007、ADR-0014、ADR-0016、ADR-0017 及其补充一/补充二、ADR-0018、ADR-0020、ADR-0024；SPEC v2.0 §0–§8 与附录、DEVLOG 187、后续 DESIGN/UPSTREAM-COMPAT/TEST-CASES 重构。
+
+---
+
+## ADR-0026 · 交互理解成本与跨平台体验优化：导出智能联动、自动预览、接力谱系与权限矩阵补强（2026-12-23，Accepted）
+
+**背景**：用户验收 Phase 2B 交互评审时，逐条核对了 `SPEC.md v2.0` 的需求文本与 `0.4.0` 现行实现（`host/commands.js`、`core/plan-import.js`、`core/workspaces.js`、`client/client.js`），发现三类漂移与安全缺口：
+
+1. **导出侧理解成本与元数据漂移**：`host/commands.js` 仅在 `includeFiles === true` 时才写入 `manifest.workspaces[]` 与 `session.workspaceKey`，且标题取 `basename(cwd)` 而非工作区真实标题——不带项目文件导出对话时丢失工作区归属，在 `v2.0` 下还会被误判为未分组跌入 `_ungrouped`；`client.js` 的 `includeAttachments` 默认 `false`、`commands.js` 仅在 `options.attachments === true` 时采集附件，与 `FR-4`「附件 默认开」矛盾且藏在高级折叠区；`includeFiles` 开关不随所选工作区联动；`preflightWorkspace` 在 zip 写完之后才二次遍历磁盘（且 `exportWorkspacesOnly` 漏跑预检），磁盘元数据 I/O 翻倍。
+2. **导入侧防误操作与接力谱系缺口**：`client.js` 需手动点「预览」；未预览直接以「覆盖」开始导入时因 `preview === null` 绕过了 `ADR-0022` 的覆盖二次确认；`plan-import.js` 按旧 `ADR-0014 #10` 只要父会话本次 `action === 'skip'` 就级联跳过所有子会话，导致默认 `skip` 策略下二次增量接力时，源端在既有主会话下新开的 `side` / `subagent` / fork 会话被静默跳过；`_ungrouped` 未在落点规划阶段预留，用户恰有同名工作区时会碰撞；侧栏标题 `proj（导入 1）` 与物理目录 `proj (1)` 后缀差异不透明；置顶/归档状态未按 DSH `@deepseek-ai/dsh-workspace` 的互斥不变量原子合并。
+3. **跨平台权限安全缺口**：`core/workspaces.js` 对 `sourcePlatform === 'win32'` 且 `(fileMode & 0o111) !== 0` 的文件执行 `chmod(target, fileMode & 0o777)`，把 Windows libuv 合成的 `0o100777` 落盘为 **`0777`（world-writable）**；从 Windows 迁出的 `#!` 文本脚本不会推断可执行位；覆盖只读文件（如 `.git/objects/**` `0444`）或合并进收紧目录（`0500` / `0555`）会 `EACCES`/`EPERM`；`* → win32` 目标忽略 POSIX 权限时没有聚合计数，未兑现「忽略并记录」。
+
+**决定**
+
+1. **导出元数据与项目文件实体解耦**：只要导出会话的规范化 `cwd` 命中源端已登记工作区（Host：`workspaceRegistry`；CLI：`<DSH_HOME>/storages/workspace.json`），无论 `includeFiles` 开或关都必须写出 `session.workspaceKey` 与对应 `manifest.workspaces[]` 记录，保留源端真实 `workspace.title` 与原生顺序；`includeFiles === false` 时该条目 `fileCount = 0`、`sizeBytes = 0`，不写 `workspaces/<key>/files/*`，`manifest.mode = 'sessions'`。导入端据元数据在 `<targetRoot>/<title>` 建立或复用工作区目录并归组对话，不覆盖目录内已有项目文件。仅真正不属于任何已登记工作区的会话省略 `workspaceKey`（导入落 `_ungrouped`）。
+2. **附件默认开启**：Web UI、Host、CLI 统一 `attachments = true`（Host `options.attachments !== false`；CLI 高级选项或 `--no-attachments` 显式关闭），采集全事件闭包引用的附件，附件缺失不阻断导出但在结果中如实报告。
+3. **Web UI 智能联动与零术语摘要**：保留顶部双入口（兼容 `ADR-0015`），左标签改为「按对话与工作区选择（默认）」，右标签改为「仅空工作区或项目文件」（`mode = 'workspaces'`）。「同时打包项目文件（`includeFiles`）」三态：所选会话关联的已登记工作区数为 `0` 时置灰（`disabled = true, checked = false`，提示「所选对话未关联项目文件夹」）；用户未手动切换过（`userTouchedIncludeFiles === false`）时，首次勾选任一工作区行或其下对话使关联工作区数 `> 0` 自动置 `includeFiles = true` 并防抖触发目录体积估算；一旦手动切换过，后续增减会话均尊重用户选择不再改写。底部固定摘要栏：`includeFiles = true` → `已选 M 个工作区 · N 个对话 · 含项目文件约 X MB（默认含对话附件）`；`includeFiles = false` 且 `M > 0` → `已选 N 个对话（保留 M 个工作区归组，不含项目代码文件）`；`includeFiles = false` 且 `M = 0` → `已选 N 个未分组对话（默认含对话附件）`。打开「显示已归档」后允许显式勾选已归档会话（manifest 写 `archived: true`），工作区行级「全选」默认仍只全选未归档会话。
+4. **单次扫描 + 预检前置**：`scanWorkspace` 单次遍历产出条目元数据后，在 `pack-sessions` / `pack-workspaces` 之前直接基于内存条目完成 `preflight`，覆盖两种导出模式，磁盘元数据 I/O 减半，严格符合 `EXPORT_STAGES`。
+5. **自动轻量预览 + 覆盖二次确认防绕过**：选定或修改 `.dshpack` 路径或目标目录 `targetRoot` 后，前端 250 ms 防抖自动触发 `inspect`（只读 zip 中央目录 + `manifest.json`，满足 `NFR-6.5`），保留手动刷新按钮兜底；当 `importConflictMode === 'overwrite'` 且发起导入时当前 `(packPath, targetRoot)` 无有效 `preview`，必须先 `await inspect` 拿到真实冲突清单，冲突数 `> 0` 时强制弹出二次确认框。
+6. **增量接力谱系放行规则（修订 ADR-0014 决策 10）**：区分「父会话在目标机缺失」与「父会话因目标机已存在且可读而被 `skip`」——子会话 `origin === 'rewind'` 放行（`B-2` 本就不连带废弃旧父）；父本次 `action ∈ {'import', 'overwrite'}` 放行；父本次 `action === 'skip'` 且 `existingIds.has(parentId)`（目标机可用会话集已存在）放行新子/`side`/fork 会话导入并挂接目标机既有父会话；仅当父既不在本次写入集也不存在于目标机可用会话集时才降级为 `skip`（`reason: 'missing-parent'`）并写入警告。
+7. **`_ungrouped` 双保险**：包内存在无 `workspaceKey` 会话时 `planImportTargets` 预先在 `reserved` 集合中预留 `<targetRoot>/_ungrouped`（用户真有同名工作区时自动顺延为 `_ungrouped (1)`）；无 `workspaceKey` 会话 `targetCwd = <targetRoot>/_ungrouped`，写入阶段幂等 `mkdir`，绝不登记进 `workspaceRegistry` / `storages/workspace.json`；移除 `commands.js` 对无 `workspaceKey` 会话按路径反查工作区挂接的旧兜底；预览与结果中独立列示 `未归入工作区 → <targetRoot>/_ungrouped（N 个对话，不创建侧栏工作区）`。
+8. **侧栏标题与物理目录消歧同屏**：`inspectPack` 预览同时经 `resolveWorkspaceTitle` 计算计划侧栏名（如 `proj（导入 1）`）并与 `planImportTargets` 的物理目录路径（如 `.../proj (1)`）并列展示。
+9. **置顶/归档互斥原子合并**：遵守 `@deepseek-ai/dsh-workspace` 不变量（`global.pinnedSessionIds` 与 `global.archivedSessionIds` 互斥；归档会话移除置顶但保留在 `workspace.sessionIds`）。导入仅对本次实际写入（`action ∈ {'import', 'overwrite'}`）的会话 ID 集合更新两个全局集合：`archived === true` → 加入 `archivedSessionIds` 并从 `pinnedSessionIds` 移除（同时为 true 时以 `archived` 为准）；否则 `pinned === true` → 加入 `pinnedSessionIds` 并从 `archivedSessionIds` 移除；否则均移除。`skip` 会话及目标机其它无关会话绝不触碰。Host 与 CLI 共享纯 Node 合并原语（拟抽离 `src/core/workspace-state.js`；CLI 走 `<file>.tmp-<pid>-<uuid>` + `rename` 原子替换）。
+10. **跨平台权限矩阵（扩展 ADR-0016）**：
+    - `win32 / 未知源 → POSIX`：对 `(fileMode & 0o111) !== 0` 的文件强制归一化为 `chmod(target, 0o755)`，绝不透传 Windows 合成的 `0o022` 写位；普通非可执行非脚本文件不执行 `chmod`，保持目标机 `0o666 & ~umask`（默认 `0644`）；
+    - 新增 `win32 / 未知源 → POSIX` `#!` Shebang 文本脚本智能赋权 `0755`：仅当目标非 win32、源为 win32 或未知源且文件原本无 exec 位时，对内存中的 `file.data` 做纯内存 O(1) `hasValidShebang(buffer)` 检查（`length >= 4`、`0x23 0x21`、首行至首个 `\n` 或前 128 字节内无 `0x00`、`#!` 后可选空白紧跟 `/`），命中执行 `chmod(target, 0o755)`，计入 `modes.applied++` 与 `modes.inferredExec++`，并在 `conversions[]` / 转换报告记录 `kind: 'inferred-shebang-exec'`；`POSIX → POSIX` 不做 Shebang 改写，严格按源包 `mode & 0o777` 保真；
+    - 只读目标与收紧目录解锁：POSIX 目标下待写目标的已存在祖先目录（在 `<targetRoot>` 之内）缺少 owner `rwx` 时临时 `chmod(dir, (st.mode & 0o777) | 0o700)`，并把最终目标 `dirMode`（包内有该目录条目取包内 `mode & 0o777`，否则保留原 `st.mode & 0o777`）压入第二阶段深→浅恢复队列；已存在只读目标文件（POSIX `(st.mode & 0o200) === 0`，Windows `FILE_ATTRIBUTE_READONLY`）在 `copyFile` 备份后先临时 `chmod(target, 0o600)`（Windows 为 `0o666`）再 `writeFile`，写完施加矩阵规定的最终 `mode`；
+    - `* → win32`：不对带 exec 或受限权限位的条目 `chmod`，聚合计数 `modes.ignoredOnWin32++` 并在转换报告/结果输出一行汇总；
+    - 特权位：POSIX 恢复始终取 `mode & 0o777` 剥离 `setuid (0o4000)` / `setgid (0o2000)` / `sticky (0o1000)`，源 `mode & 0o7000 !== 0` 时额外计入 `modes.strippedSpecialBits++`。
+
+**选项与取舍**
+
+- 选「元数据恒写、文件按开关」而非要求用户先开项目文件：工作区归属是会话组织语义的一部分，与是否携带代码实体正交；`fileCount: 0` 让导入端无需猜测即可恢复归组。
+- 选「首次自动开启 + 手动记忆」而非每次强制同步：消除「勾了工作区却没打包文件」的困惑，又不夺走用户显式关闭的意图；置灰态显式解释 `0` 工作区的原因。
+- 选「自动预览 + 发起前再校验」而非禁止覆盖模式：保留高级用户的覆盖能力，同时把确认门禁建立在真实 `preview` 冲突清单上，避免 `preview === null` 的旁路。
+- 选「父 `skip` 但已在目标机则放行子会话」而非一律级联跳过：增量接力是主流场景；旧规则把「目标机已有父」误当「父缺失」，只有真正缺失才应降级告警。此修订仅放宽 `rewind` 与既有父两处，不改变 `B-2` 语义。
+- 选「`_ungrouped` 预留 + 绝不登记」而非复用现有目录：防止用户真实工作区被误吞并或误登记进侧栏。
+- 选「win32 源 exec 位一律 0755」而非 `mode & 0o777` 透传：libuv 在 Windows 上为 `.exe/.bat/.cmd` 合成 `0o100777`，透传会制造 world-writable 安全漏洞；`0755` 是脚本类迁移的最小可执行权限且不开放组/其他写。
+- 选「Shebang 推断仅限 win32/未知源 → POSIX」而非全矩阵：POSIX 源已有真实 mode，强行推断会覆盖源端刻意 `0644` 的意图。
+- 选「聚合计数 `ignoredOnWin32`」而非逐文件告警：Windows 目标忽略 POSIX 权限是常态，逐文件刷屏会淹没真正的失败信息。
+
+**后果**
+
+- `docs/SPEC.md` 升版至 **v2.1**（2026-12-23）：首行标题、顶部状态行与 ADR 指针更新；`§1.2.1 B-2`、`FR-2 / FR-4 / FR-7 / FR-9 / FR-10 / FR-11 / FR-14`、`NFR-5`、`§6.4.3` 按本 ADR 补齐；`§8` 标题更新为 `v2.1 规格与 0.4.0 现行实现待对齐差项表`，保留 `G-1 ~ G-4` 编号与销账门槛不变，新增 `G-5`（交互与接力谱系）与 `G-6`（跨平台权限）且均为 Open，待 Phase 3 实现并由测试销账；附录追加 `v2.1（相对 v2.0，2026-12-23，ADR-0026）` 摘要。`§1.2.2 / §1.2.3 / §1.2.4` 三张表及 `14 域 / 9 Header / 65 事件 / 3 origin / 6+3+2+54=65` 汇总声明逐字不变。
+- `docs/DESIGN.md` 按 `SPEC v2.1` 全量重构为 `§0–§9`：需求双向追溯表、导入/导出行为决策树、单趟重绑定管道、3×3 权限矩阵；原 `§4` 核实的 DSH Cordis 服务签名与协议细节保留为 `§9`，并保留 `0.2.2-rc.1 / 0.2.2-rc.5 / 0.3.0-rc.1 / 0.3.0-rc.4` 核实历史。
+- 三大维护期兼容契约不变：`.dshpack` 维持 `SCHEMA_VERSION = 2`，`pinned` / `archived` / `parentSessionId` / `origin` 仍为可选字段；CLI `export` / `import` / `repair` 既有选项、`/api/mover/exec` 既有 action、`E_*` / `PACK_INVALID` 错误码与 `EXPORT_STAGES` / `IMPORT_STAGES` 全部保留；零外部运行时依赖，仅用 Node.js `^24.22.3 || >=26.13.1` 内置 API。
+- 版本指针联动：`README.md`（`spec-v2.1` 徽章、需求规格 v2.1、状态区 `SPEC v2.1`）、`AGENTS.md`（§0 与 §3 目录树 `v2.1`；§2 服务依赖行指针 `docs/DESIGN.md §4` → `§9`）、`docs/INDEX.md`（状态 `SPEC v2.1`、活文档地图 `ADR-0001~0026`、下一步与最近变更）、`docs/DEVLOG.md` 追加 193（本提交）与 194（DESIGN 重构）。
+- 本 ADR 只固化文档契约；`src/`、`tests/`、`scripts/`、`package.json`、`.github/` 与其它文档在 Phase 2B 均不修改，`G-1 ~ G-6` 的代码销账留给 Phase 3。
+- 风险：`G-5` / `G-6` 关闭前，`0.4.0` 的现行行为与本 ADR 不一致属已登记差项，不得据此宣称验收通过；`ADR-0014` 决策 10 的原文保持只读，其修订以本 ADR 为唯一依据。
+
+**关联**：ADR-0002、ADR-0003、ADR-0005、ADR-0006、ADR-0007、ADR-0014（决策 10 由本 ADR 修订）、ADR-0015、ADR-0016（由本 ADR 扩展）、ADR-0017 及补充一/补充二、ADR-0019、ADR-0020、ADR-0021、ADR-0022、ADR-0023、ADR-0024、ADR-0025；`SPEC.md v2.1` §1.2.1、FR-2/4/7/9/10/11/14、NFR-5、§6.4.3、§8 `G-5`/`G-6` 与附录；`DESIGN.md` §3/§4/§5/§6/§7/§8；DEVLOG 193、194。
