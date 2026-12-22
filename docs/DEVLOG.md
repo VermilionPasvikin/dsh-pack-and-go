@@ -299,3 +299,21 @@
 - `npm pack --dry-run` → exit 0（`dsh-pack-and-go-0.4.0.tgz`，package size 189.7 kB，unpacked 481.1 kB，`total files: 43`）；`git diff --check` → exit 0。
 
 **状态**：Phase 2A 三项 Commit（189 工具链/防线/17 包/CI 与门禁 → 190 手册重构/入口路由 → 191 基线冻结/报告收编/全库指针联动）全部落地；未 `git push`，GitHub Actions 上 `0.3.0-rc.4` 云端双平台 `host-boot` 与新版 `upstream-watch.yml` 双检查尚未触发，待用户 push 后复验。
+
+---
+
+## 192 · 2026-12-22 · 修复 audit-runtime-home 最终权限预设追踪逻辑与 UPSTREAM-COMPAT 验收细节
+
+**背景**：审计验收 Phase 2A（`5977e3a`、`e375c02`、`8c186da`）时检出 1 处真实逻辑缺陷与多处手册字段/退出码/临时口吻残留，统一在一个小型修复提交中收口。
+
+**变更**
+- `scripts/compat/audit-runtime-home.mjs`：修复 `permission/preset` 最终生效值追踪（原仅在 `preset === 'auto'` 时赋值，导致历史曾出现 `auto` 但后续切换为 `workspace-write` 时误报 `permission-preset-auto`；改为凡 `typeof preset === 'string'` 均更新 `lastPreset`）。
+- `tests/compat/audit-runtime-home.test.mjs`：补充「历史出现过 `auto` 但最终生效为 `workspace-write` 时不误报」回归单测。
+- `docs/UPSTREAM-COMPAT.md`：修正 `audit-context --spec-only` 表校验失败退出码归类（`2` → `1`，与代码对齐）；移除不存在的 `lib/https.mjs`；将 4 处 `verbatimCanaryPreserved` 统一对齐到真实 JSON 字段 `verbatimCanary.found`；清理 2 处「本阶段」临时任务口吻与 1 处笔误（`勾选 E 上述十份文档`）。
+- `scripts/ci/cross-pack-fixture.mjs`：夹具模拟 `dshVersion` 对齐至 `'0.3.0-rc.4'`。
+- `AGENTS.md` / `docs/INDEX.md` / `docs/DEVLOG.md`：目录树 `SPEC.md` 注释对齐双轨生命周期，更新最近变更指针至 DEVLOG 192 并追加本条。
+
+**验证**
+- `npm run check`、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过。
+
+**状态**：Phase 2A 验收修复全部收口，工作区干净（未 `git push`）。

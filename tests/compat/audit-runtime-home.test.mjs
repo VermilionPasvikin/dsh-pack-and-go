@@ -383,6 +383,24 @@ test('防线 ③：SPEC 声明的 boundaryExcluded / packedSurface 归类正确�
   }
 })
 
+test('防线 ②：历史出现过 auto 但最终生效为 workspace-write 时不误报', () => {
+  const fixture = createFixture({
+    permissionPreset: 'auto',
+    extraEvents: [
+      { type: 'permission/preset', seq: 7, time: 1700000001600, data: { preset: 'workspace-write' } },
+    ],
+  })
+  try {
+    const cli = runCli(['--home', fixture.home, '--canary', CANARY])
+    assert.equal(cli.status, 0, `${cli.stderr}\n${cli.stdout}`)
+    assert.equal(cli.report.ok, true)
+    assert.deepEqual(cli.report.violations, [])
+    assert.deepEqual(cli.report.exemptedGaps, [])
+  } finally {
+    removeTempRoot(fixture.root)
+  }
+})
+
 test('防线 ②：压缩会话 session.v4.jsonl.zstd（多帧）被正确解码并扫描', () => {
   const fixture = createFixture({ zstd: true })
   try {

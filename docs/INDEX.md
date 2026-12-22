@@ -7,7 +7,7 @@
 - 宿主兼容基线：DSH `0.3.0-rc.4`（17 个监控契约包基线 `0.3.0-rc.4.json`；本地 Windows 真实宿主全链路探针 + 三道完备性防线通过，[检出报告](compat/reports/detect-0.3.0-rc.4.md)；历史 `0.3.0-rc.1` [检出报告](compat/reports/detect-0.3.0-rc.1.md)/[修复记录](compat/reports/fix-0.3.0-rc.1.md) 保留）；`engines.dsh`: `>=0.2.0 <0.4.0`，`engines.node`: `^24.22.3 || >=26.13.1`。
 - 下一步：云端 `cross-platform` 双平台 `host-boot` 历史全绿记录为 `0.3.0-rc.1`（2026-12-14，run `49310527234`）；`0.3.0-rc.4` 仅本地 Windows 实测通过，待 push 后复验云端双平台与新版 `upstream-watch`（双检查）。用户执行 npm 发布与 `v0.4.0` tag 推送（步骤见 [RELEASE.md](RELEASE.md)）；`UPSTREAM-COMPAT` 已重构为双轨自更新手册（三道防线 + D0–D6 + R1–R6）；按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行例行巡检；`DESIGN.md` 全面重构仍待下一阶段。
 - 未决项：origin 缺历史 tag `v0.2.2`（本地有，不影响当前发布）。
-- 最近变更：见 [DEVLOG.md](DEVLOG.md) 191。
+- 最近变更：见 [DEVLOG.md](DEVLOG.md) 192。
 
 ## 活文档地图（Active Docs）
 

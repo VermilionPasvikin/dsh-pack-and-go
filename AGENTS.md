@@ -74,7 +74,7 @@
    ├─ INDEX.md                       # 唯一原地更新的状态面板与文档地图
    ├─ UPSTREAM-COMPAT.md             # DSH 宿主升级检出-修复-回归手册（D0–D6 · 三道完备性防线 · 双轨自更新闭环 · R1–R6）
    ├─ RELEASE.md                     # 发布与回滚手册（npm / dsh-market）
-   ├─ SPEC.md                        # 需求规格与 .dshpack v2 契约（已冻结）
+   ├─ SPEC.md                        # 需求规格与 .dshpack v2 契约（v2.0，双轨生命周期）
    ├─ DESIGN.md                      # 现行技术设计与导入/导出行为决策树
    ├─ DECISIONS.md                   # ADR 决策记录（顶部含速查索引，只追加）
    ├─ TEST-CASES.md                  # 黑盒用例与跨平台 CI 矩阵

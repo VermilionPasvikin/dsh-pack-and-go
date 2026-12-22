@@ -425,7 +425,7 @@ async function main() {
       },
       dshHome: fixtureHome,
       platform: effectivePlatform,
-      dshVersion: '0.3.0-rc.1',
+      dshVersion: '0.3.0-rc.4',
     }
 
     // 只传 mainId：验证 origin='side' 被自动 fork 连带进包

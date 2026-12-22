@@ -62,7 +62,7 @@ dsh-pack-and-go 运行在 DSH 宿主进程内，依赖一批**跨版本不承诺
 - 所有脚本零 npm 依赖、只用 Node.js 内置 API（`engines.node ^24.22.3 || >=26.13.1`）；不引入 SQLite 原生驱动。
 - **三大维护期兼容契约不变**：`.dshpack` `SCHEMA_VERSION = 2` 双向兼容；CLI/exec/错误码只增不删不改义；零外部运行时依赖。
 - 严禁伪造检查结果：`audit-context` 与 `audit-runtime-home` 必须真实从 DSH tarball / 一次性 `DSH_HOME` 解析与扫描；不得硬编码假列表或假通配符凑退出码 0。
-- 本阶段不修改 `src/` 生产代码；任何实施改动按轨道与 ADR 推进。
+- 任何实施改动按轨道与 ADR 推进。
 
 ---
 
@@ -173,7 +173,7 @@ dsh-pack-and-go 运行在 DSH 宿主进程内，依赖一批**跨版本不承诺
 | `cross-pack-fixture.mjs` | `scripts/ci/cross-pack-fixture.mjs` | 校验 `.tgz` 交付态并在一次性目录生成全特征 `.dshpack` 夹具 | `node scripts/ci/cross-pack-fixture.mjs --out-dir <dir> [--label <win32\|linux\|darwin\|local>] [--same-platform] [--simulate-source-platform <p>]` |
 | `run-host-boot.mjs` | `scripts/ci/run-host-boot.mjs` | 真实 DSH 宿主安装 `.tgz`、导入跨平台夹具、串联 6 项自检探针、磁盘断言 + 自动调用防线 ②/③ | `node scripts/ci/run-host-boot.mjs --tgz <path-or-dir> --pack <fixture.dshpack> --expect-source-platform <win32\|linux\|darwin\|local> --log-dir <dir> [--timeout-ms 90000]` |
 | 共享配置 | `scripts/compat/config.mjs` | `WATCH_PACKAGES`（17）、契约文件过滤 `isContractFile`、依赖图遍历 `walkDshPackageGraph`、`resolveWatchVersions` | 被上述脚本 import |
-| 库 | `scripts/compat/lib/registry.mjs`、`lib/tar.mjs`、`lib/https.mjs` | registry 访问、SemVer（含 prerelease 比较）、ustar 解析、HTTPS 下载 | — |
+| 库 | `scripts/compat/lib/registry.mjs`、`lib/tar.mjs` | registry 访问、SemVer（含 prerelease 比较）、ustar 解析 | — |
 | 纯函数模块 | `scripts/compat/audit-context.mjs`、`scripts/compat/audit-runtime-home.mjs` | 可导出纯函数与 CLI 入口，供单测、`check.mjs`、`run-host-boot.mjs` 复用 | `import` / 直接运行 |
 | 基线快照 | `docs/compat/baseline/<dshVersion>.json` | 契约签名（每包 version+integrity+文件 sha256；17 包） | `freeze-baseline.mjs` 生成；历史快照只增不删 |
 | 检出/修复报告 | `docs/compat/reports/detect-<ver>.md`、`fix-<ver>.md` | 每次检出的记录（模板见 §7） | 人工/agent 按模板撰写 |
@@ -186,7 +186,7 @@ dsh-pack-and-go 运行在 DSH 宿主进程内，依赖一批**跨版本不承诺
 | 脚本 | `0` | `1` | `2` |
 |---|---|---|---|
 | `check-upstream` | 无变化 | 检出到变化（含 `missing-in-baseline`：同版本但基线缺少 `WATCH_PACKAGES` 中的包） | 错误（基线缺失 / 网络失败 / 参数等） |
-| `audit-context` | 完备性差集为空 | 检出未归类或漂移上下文载体（触发 SPEC 轨道 β） | 错误（网络 / 解析 / 参数失败 / `--spec-only` 表校验失败） |
+| `audit-context` | 完备性差集为空 | 检出未归类或漂移上下文载体（触发 SPEC 轨道 β），或 `--spec-only` 表校验失败 | 错误（网络 / 解析 / 参数失败） |
 | `audit-runtime-home` | 防线 ②/③ 全通过 | 检出源残留或未归类落盘文件 | 参数 / 安全门禁 / 执行错误 |
 | `freeze-baseline` | 成功 | — | 错误 |
 | `probe-host` | 找到 dsh CLI | — | 未找到 / 运行失败 |
@@ -339,7 +339,7 @@ if ($LASTEXITCODE -ne 0) { throw "run-host-boot failed: $LASTEXITCODE" }
 
 - `runner.log` / 宿主日志：出现 `host plugin loaded`、`command registered: mover`、`DSH-PACK-AND-GO-SELFTEST {…}`、`DSH-PACK-AND-GO-LIST …`、`DSH-PACK-AND-GO-IMPORT …`、`DSH-PACK-AND-GO-EXPORT …`、`DSH-PACK-AND-GO-REBUILD …`、`DSH-PACK-AND-GO-CMD-EXEC …`、`DSH-PACK-AND-GO-FOLLOW …`、`DSH-PACK-AND-GO-SELFTEST-DONE`；不得出现 `pending`、`DSH-PACK-AND-GO-SELFTEST-FAILED`、`*-FAILED`、`CORRUPT_SESSION`。
 - 宿主自检断言：`sessionController.list()` 返回 `formatStatus: "current"` + `hasProjections: true` + `agentAvailable: true`（`/mover list` 执行 `kind: "success"`）；磁盘上 `workspace-root/change` 已映射为目标平台绝对路径、`data.host` 已剥离；工作区文件真实落盘（含跨平台非法字符/保留名/大小写冲突净化）。
-- **`runtime-audit.json`**：由 `run-host-boot.mjs` 在磁盘断言之后、清理 `dshHome` 之前调用 `auditRuntimeHome({ dshHome, targetRoot, canary: 'ws-canary-source', canaryHost: 'ssh-ci-remote', expectVerbatimCanary: true, samePlatform: expectSource === process.platform || expectSource === 'local', ignoreRel: ['artifacts','imported-workspaces','re-exported.dshpack'], allowOpenGaps: ['G-1','G-2','G-3','G-4'] })` 写出。必查 `audit.ok === true`、`residueCount === 0`、`unclassifiedFiles.length === 0`、`verbatimCanaryPreserved === true`；并人工审阅 `packedSurface` / `boundaryExcluded` / `ignored` / `exemptedGaps` 是否合理。
+- **`runtime-audit.json`**：由 `run-host-boot.mjs` 在磁盘断言之后、清理 `dshHome` 之前调用 `auditRuntimeHome({ dshHome, targetRoot, canary: 'ws-canary-source', canaryHost: 'ssh-ci-remote', expectVerbatimCanary: true, samePlatform: expectSource === process.platform || expectSource === 'local', ignoreRel: ['artifacts','imported-workspaces','re-exported.dshpack'], allowOpenGaps: ['G-1','G-2','G-3','G-4'] })` 写出。必查 `audit.ok === true`、`residueCount === 0`、`unclassifiedFiles.length === 0`、`verbatimCanary.found === true`；并人工审阅 `packedSurface` / `boundaryExcluded` / `ignored` / `exemptedGaps` 是否合理。
 - 夹具约定：源工作区为 `%TEMP%` 沙箱内 `ws-canary-source/跨平台 项目`（金丝雀前缀 `ws-canary-source`），主会话 `user/message` 正文包含源 `wsPath`（`VERBATIM` 历史文本对照组——导入后历史正文必须保留源路径，而结构化字段零残留）；`workspace-root/change` 夹具带 `data.host: { id: 'ssh-ci-remote', ... }`（`canaryHost`），导入后必须被剥离。
 
 **失败下一步**：`runtime-audit.json` 中 `residues[]` / `unclassifiedFiles[]` 指明具体 `sessionId`、`seq`、`eventType`、`fieldPath` 或文件路径。残留 → 定位插件改写逻辑或新增载体（若属新事件/新字段/新文件先走轨道 β 归类，再实现）；`unclassifiedFiles` → 核实来源包与文件语义务必如实归类（§3.5），不得盲加通配符；`exemptedGaps` 仅记录已登记的 §8 Gap。沙箱无 spawn 权限时 R4 记为「未验证」并保留原因，不得假装通过。
@@ -449,7 +449,7 @@ flowchart TD
 |---|---|---|---|
 | [DECISIONS.md](DECISIONS.md) | 轨道 β（触发 SPEC §7.3 四类信号或任一防线报新载体）；任何改变等价边界/策略取舍/兼容契约的决定 | 只追加新 ADR（背景含宿主版本与证据、决定、选项与取舍、后果、关联）；顶部速查索引追加一行；历史 ADR 不改写 | 人工复核 ADR 编号连续、索引与正文一致；`npm run check` 文档链接有效 |
 | [SPEC.md](SPEC.md) | 轨道 β：新载体归类、边界/等价判据变化、Gap 增删或关闭 | 先更新 §1.2（§1.2.2 存储域 / §1.2.3 Header+origin / §1.2.4 事件逐项与引导段汇总计数 / §1.2.5）、受影响 FR/NFR/§6 验收/§8 Gap Matrix，再升 `v2.x`（标题、状态指针） | `npm run check`（含第 6 步 `validateSpecContextTables`：`14域/9头/65事件` 类摘要）；`audit-context --spec-only` 退出码 0；`audit-context --target <ver>` 差集归零；README 徽章/文档表与 INDEX 的 SPEC 版本指针一致 |
-| [DESIGN.md](DESIGN.md) | 轨道 α 接口/机制变化；轨道 β 规格驱动设计更新（本阶段只补 §4 复验指针，全面重构留待下一阶段） | 更新 §4 接口签名/复验记录（宿主版本、报告指针、与 UPSTREAM-COMPAT §2 17 契约包关联）；轨道 β 时按新 SPEC 同步相关设计章节 | `npm run check` 文档互链；人工复核签名与 `cordis_inspect_query`/源码一致 |
+| [DESIGN.md](DESIGN.md) | 轨道 α 接口/机制变化；轨道 β 规格驱动设计更新 | 更新 §4 接口签名/复验记录（宿主版本、报告指针、与 UPSTREAM-COMPAT §2 17 契约包关联）；轨道 β 时按新 SPEC 同步相关设计章节 | `npm run check` 文档互链；人工复核签名与 `cordis_inspect_query`/源码一致 |
 | [TEST-CASES.md](TEST-CASES.md) | 轨道 α/β 实现行为、夹具、CI 矩阵或基线变化 | 同步 `host-boot` 行的 `@deepseek-ai/dsh@<ver>` 与防线 ②/③ 落盘审计说明；新增/调整跨平台矩阵与黑盒用例 | `npm run check`；与 `.github/workflows/cross-platform.yml`、`scripts/ci/*` 实参一致；R1–R5 实测 |
 | [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) | 新增/变更 DSH 服务、存储、事件、Header、`WATCH_PACKAGES`、脚本/防线/退出码、模板或边界 | 同步 §2 A–E 表与 17 包对照（新增包同步 `scripts/compat/config.mjs`）、§3 工具/防线/退出码、§4 D0–D6、§5 决策树与矩阵、§7 模板 | `npm run check` 链接有效；`tests/compat/cli.test.mjs` 等语法/一致性断言；与脚本 `--help`/退出码实测一致 |
 | [RELEASE.md](RELEASE.md) | 升级 DSH 验证基线、发布新插件版本、冻结新基线快照/新检出报告 | 同步 §0 前置条件的验证基线、检出报告与基线快照路径；发布时同步版本号/发布日期/引擎说明 | `npm run check`（最新基线版本须出现）；`npm pack --dry-run` |
@@ -503,7 +503,7 @@ node --test --experimental-test-isolation=none "tests/e2e/cli.test.mjs"
 先确保 `probe-host.mjs` 找到目标版本的真机 DSH（基线升级时确认 `version` 即目标版本）。按 §4 D4 标准命令运行 `cross-pack-fixture.mjs` 与 `run-host-boot.mjs`；分别观察：
 
 - `cross-pack-fixture`：`/tmp` 或 `%TEMP%` 一次性目录内生成 `fixture-<label>.dshpack` 与 `.tgz`，退出码 0；输出 JSON 报告列出交付态检查、往返结果与夹具路径。
-- `run-host-boot`：退出码 0；日志无 `pending`/`*-FAILED`/`CORRUPT_SESSION`；`<log-dir>/runtime-audit.json` 中 `audit.ok === true`（按顶层字段如实记录 `residueCount === 0`、`unclassifiedFiles.length === 0`、`verbatimCanaryPreserved === true`，并审阅 `packedSurface`、`boundaryExcluded`、`ignored`、`exemptedGaps`、`residues`、`unclassifiedFiles`）。
+- `run-host-boot`：退出码 0；日志无 `pending`/`*-FAILED`/`CORRUPT_SESSION`；`<log-dir>/runtime-audit.json` 中 `audit.ok === true`（按顶层字段如实记录 `residueCount === 0`、`unclassifiedFiles.length === 0`、`verbatimCanary.found === true`，并审阅 `packedSurface`、`boundaryExcluded`、`ignored`、`exemptedGaps`、`residues`、`unclassifiedFiles`）。
 - 判据：真实宿主全链路 + 防线 ②/③ 通过；任何 `exemptedGaps` 仅限 SPEC §8 已登记 Gap 且被明确记录，不得当作「无 Gap」。无 DSH CLI 或沙箱禁 spawn → 标「未验证」并说明原因。
 
 ### R5 · CDP UI 冒烟（类 D 修复或基线升级必跑）
@@ -548,7 +548,7 @@ node --test --experimental-test-isolation=none "tests/e2e/cli.test.mjs"
 
 ### 防线 ② · scanSourceResidue（源绑定金丝雀残留扫描）
 - 工件：`<log-dir>/runtime-audit.json`（完整 JSON 或关键字段摘录）
-- 结果：`residueCount`、`residues`（sessionId/seq/eventType/fieldPath/value）、`verbatimCanaryPreserved`、`exemptedGaps`
+- 结果：`residueCount`、`residues`（sessionId/seq/eventType/fieldPath/value）、`verbatimCanary.found`、`exemptedGaps`
 
 ### 防线 ③ · scanDshHomeFootprint（DSH_HOME 落盘文件差集）
 - 结果：`packedSurface` / `boundaryExcluded` / `ignored` 各代表性文件、`unclassifiedFiles`（应为空）
@@ -591,9 +591,9 @@ node --test --experimental-test-isolation=none "tests/e2e/cli.test.mjs"
 - 修改文件：<清单>
 - 三道完备性防线复测摘要：
   - 防线 ①（audit-context）：<命令、退出码、差集计数>
-  - 防线 ②（scanSourceResidue）：<runtime-audit.json 摘要：residueCount/verbatimCanaryPreserved/exemptedGaps>
+  - 防线 ②（scanSourceResidue）：<runtime-audit.json 摘要：residueCount/verbatimCanary.found/exemptedGaps>
   - 防线 ③（scanDshHomeFootprint）：<unclassifiedFiles 为空；新落盘类型与归类依据>
-- 轨道判定 & 文档自更新核对表：<逐项勾选 E 上述十份文档；N/A 标原因>
+- 轨道判定 & 文档自更新核对表：<逐项勾选上述十份文档；N/A 标原因>
 - 回归证据：R1 <…> / R2 <…> / R3 <…> / R4 <…> / R5 <…> / R6 <…>
 - 基线升级：<freeze-baseline 输出行>
 - 未决风险 / 未验证项：<…或「无」>

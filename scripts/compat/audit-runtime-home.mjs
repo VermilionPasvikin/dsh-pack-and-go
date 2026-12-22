@@ -376,7 +376,7 @@ export function scanSourceResidue(options = {}) {
 
       if (eventType === 'permission/preset') {
         const preset = data.preset
-        if (preset === 'auto') lastPreset = { seq, preset }
+        if (typeof preset === 'string') lastPreset = { seq, preset }
       }
 
       // 未知事件 / 字段金丝雀深扫（含未来未知新事件类型）
