@@ -1,9 +1,11 @@
 name: upstream-watch
 
-# 上游 DSH 契约定时巡检（docs/UPSTREAM-COMPAT.md）：
-# 每周一 02:00 UTC 自动对比当前基线与 npm 上 @deepseek-ai/dsh 最新版本；
-# 一旦 14 个关注契约包出现版本或文件哈希变化（退出码 1），上传 diff 工件并标红预警，
-# 提醒按 docs/UPSTREAM-COMPAT.md §4–§6 执行人工/AI 复核与基线升级。
+# 上游 DSH 契约定时巡检（docs/UPSTREAM-COMPAT.md §4 D1/D2）：
+# 每周一 02:00 UTC 自动对比当前基线与 npm 上 @deepseek-ai/dsh 最新版本：
+#   - check-upstream.mjs：17 个关注契约包的版本 / 文件哈希签名 diff（退出码 1 = 契约包变化 → 轨道 α 优先复核）；
+#   - audit-context.mjs：DSH 宿主上下文载体全集（事件 / SessionHeader / 存储域）vs docs/SPEC.md §1.2 差集
+#     （退出码 1 = 未归类上下文载体或漂移 → 轨道 β，按 UPSTREAM-COMPAT.md §5 执行 ADR → SPEC 自更新闭环）；
+# 上传 diff / 审计工件并标红预警，提醒按 docs/UPSTREAM-COMPAT.md §4–§6 执行人工/AI 复核与基线升级。
 
 on:
   schedule:
@@ -23,34 +25,49 @@ jobs:
   check-upstream:
     name: check-upstream (${{ inputs.target || 'auto' }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
-      - name: 检出上游 DSH 契约变化
-        id: check
+      - name: 检出上游 DSH 契约变化与上下文载体差集
+        id: checks
         env:
           TARGET: ${{ inputs.target || 'auto' }}
         run: |
           set +e
           node scripts/compat/check-upstream.mjs --target "$TARGET" > upstream-report.json 2> upstream-check.log
           code=$?
+          node scripts/compat/audit-context.mjs --target "$TARGET" > upstream-context-audit.json 2> upstream-context-audit.log
+          audit=$?
           set -e
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "audit_exit_code=$audit" >> "$GITHUB_OUTPUT"
+          echo "===== check-upstream (exit $code) ====="
           cat upstream-check.log
           cat upstream-report.json
-          if [ "$code" -eq 0 ]; then
-            echo "上游 DSH 与当前基线无契约变化。"
-            exit 0
-          elif [ "$code" -eq 1 ]; then
-            echo "::error::检出到上游 DSH 契约变化！请下载 upstream-check-report 工件，并按 docs/UPSTREAM-COMPAT.md §4–§6 执行核查与回归。"
-            exit 1
-          else
-            echo "::error::上游巡检执行失败（退出码 $code），请检查日志与网络状态。"
-            exit "$code"
+          echo "===== audit-context (exit $audit) ====="
+          cat upstream-context-audit.log
+          cat upstream-context-audit.json
+          # 退出码 2（或任何非 0/1 的意外码）是执行/网络/解析错误，优先暴露
+          if [ "$code" -eq 2 ] || [ "$audit" -eq 2 ] || { [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; } || { [ "$audit" -ne 0 ] && [ "$audit" -ne 1 ]; }; then
+            echo "::error::上游巡检执行失败（check-upstream=$code, audit-context=$audit），请检查日志与网络状态。"
+            exit 2
           fi
+          # 两类告警分别分流：audit-context 为 1 一律触发轨道 β；仅 check-upstream 为 1 时是轨道 α 复核项
+          if [ "$audit" -eq 1 ]; then
+            echo "::error::检出未归类上下文载体（触发轨道 β，须按 UPSTREAM-COMPAT.md §5 执行 ADR → SPEC 自更新闭环）。"
+            if [ "$code" -eq 1 ]; then
+              echo "::warning::同时检出契约包变化（优先按轨道 α 复核）。"
+            fi
+            exit 1
+          fi
+          if [ "$code" -eq 1 ]; then
+            echo "::error::检出契约包变化（优先按轨道 α 复核）。"
+            exit 1
+          fi
+          echo "上游 DSH 与当前基线无契约变化，上下文载体全集差集为空。"
       - name: 上传巡检报告工件
         if: always()
         uses: actions/upload-artifact@v4
@@ -59,4 +76,6 @@ jobs:
           path: |
             upstream-report.json
             upstream-check.log
+            upstream-context-audit.json
+            upstream-context-audit.log
           if-no-files-found: ignore

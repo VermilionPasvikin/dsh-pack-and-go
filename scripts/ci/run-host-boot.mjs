@@ -23,6 +23,8 @@
  *    - `/mover list` 命令执行返回 `kind: "success"`；
  *    - 磁盘上改写后的会话 `workspace-root/change` 已映射为目标平台绝对路径且远端 `data.host` 已剥离；
  *    - 工作区文件（含 Linux -> Windows 非法字符/保留名/大小写冲突净化）已真实落盘。
+ *    - 防线 ②/③ 动态审计（`scripts/compat/audit-runtime-home.mjs`）：源绑定金丝雀零残留、DSH_HOME 落盘文件无未归类项，
+ *      完整报告写入 `<log-dir>/runtime-audit.json`。
  */
 
 import assert from 'node:assert/strict'
@@ -42,6 +44,7 @@ import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import zlib from 'node:zlib'
+import { auditRuntimeHome } from '../compat/audit-runtime-home.mjs'
 
 import { scanFrames } from '../../src/core/zstd-frames.js'
 
@@ -464,6 +467,30 @@ async function main() {
       }
     }
     assert.ok(verifiedMainSession, '未在目标 sessions 目录找到导入的主会话文件')
+
+    // 防线 ②（源绑定金丝雀残留扫描）+ 防线 ③（DSH_HOME 落盘文件差集）：必须在 finally 清理 dshHome 之前实跑。
+    const runtimeAudit = auditRuntimeHome({
+      dshHome,
+      targetRoot,
+      canary: 'ws-canary-source',
+      canaryHost: 'ssh-ci-remote',
+      expectVerbatimCanary: true,
+      samePlatform: expectSource === process.platform || expectSource === 'local',
+      ignoreRel: ['artifacts', 'imported-workspaces', 're-exported.dshpack'],
+      allowOpenGaps: ['G-1', 'G-2', 'G-3', 'G-4'],
+    })
+    const runtimeAuditPath = join(logDir, 'runtime-audit.json')
+    writeFileSync(runtimeAuditPath, `${JSON.stringify(runtimeAudit, null, 2)}\n`, 'utf8')
+    assert.equal(runtimeAudit.residueCount, 0, `防线 ② 检出结构化金丝雀残留: ${JSON.stringify(runtimeAudit.residues.slice(0, 3))}`)
+    assert.equal(
+      runtimeAudit.unclassifiedFiles.length,
+      0,
+      `防线 ③ 检出未归类落盘文件: ${runtimeAudit.unclassifiedFiles.join(', ')}`,
+    )
+    assert.equal(runtimeAudit.ok, true, `runtime audit 未通过: ${JSON.stringify({ violations: runtimeAudit.violations.slice(0, 3) })}`)
+    console.log(
+      `[host-boot] runtime-audit OK: residueCount=${runtimeAudit.residueCount} violations=${runtimeAudit.violations.length} exemptedGaps=${runtimeAudit.exemptedGaps.length} unclassifiedFiles=${runtimeAudit.unclassifiedFiles.length} files=${runtimeAudit.footprint.counts.total}`,
+    )
 
     console.log(
       `[host-boot] OK (${process.platform}, source=${expectSource || 'any'}, listed=${rowLines.length}, sessionsOnDisk=${sessionFiles.length})`,

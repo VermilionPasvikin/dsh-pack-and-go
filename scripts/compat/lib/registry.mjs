@@ -102,21 +102,58 @@ export function sha512Base64(buf) {
  * @returns {string} 具体版本；解析失败抛错
  */
 /**
- * 比较两个版本号的数值部分（忽略 prerelease 标记）。
+ * 按 SemVer 2.0.0 优先级比较两个版本号（含 prerelease；忽略 build metadata）。
+ *
+ * - 先比较 主/次/补丁 数值；
+ * - 核心相同时，无 prerelease 的正式版 > 有 prerelease 的版本；
+ * - 同为 prerelease 时逐段比较：纯数字段按数值比较（rc.10 > rc.4），
+ *   含字母的段按 ASCII 字典序比较，数字段优先级低于非数字段；
+ * - 前缀全部相同则段数多者更大（1.0.0-alpha < 1.0.0-alpha.1）。
  * @param {string} a
  * @param {string} b
  * @returns {number} a>b:1、a<b:-1、相等:0
  */
 export function compareSemver(a, b) {
-  const ap = a.split('-')[0].split('.').map((part) => Number.parseInt(part, 10))
-  const bp = b.split('-')[0].split('.').map((part) => Number.parseInt(part, 10))
+  const [ac, apre] = splitSemver(a)
+  const [bc, bpre] = splitSemver(b)
   for (let i = 0; i < 3; i += 1) {
-    const av = ap[i] ?? 0
-    const bv = bp[i] ?? 0
+    const av = ac[i] ?? 0
+    const bv = bc[i] ?? 0
     if (av > bv) return 1
     if (av < bv) return -1
   }
+  if (apre === null && bpre === null) return 0
+  if (apre === null) return 1
+  if (bpre === null) return -1
+  const al = apre.split('.')
+  const bl = bpre.split('.')
+  const len = Math.max(al.length, bl.length)
+  for (let i = 0; i < len; i += 1) {
+    const x = al[i]
+    const y = bl[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xn = /^\d+$/.test(x)
+    const yn = /^\d+$/.test(y)
+    if (xn && yn) {
+      const diff = Number(x) - Number(y)
+      if (diff !== 0) return diff > 0 ? 1 : -1
+      continue
+    }
+    if (xn !== yn) return xn ? -1 : 1
+    return x < y ? -1 : 1
+  }
   return 0
+}
+
+/** @param {string} version @returns {[number[], string | null]} */
+function splitSemver(version) {
+  const withoutBuild = String(version).split('+')[0]
+  const dash = withoutBuild.indexOf('-')
+  const core = (dash === -1 ? withoutBuild : withoutBuild.slice(0, dash)).split('.').map((part) => Number.parseInt(part, 10))
+  const pre = dash === -1 ? null : withoutBuild.slice(dash + 1)
+  return [core, pre === '' ? null : pre]
 }
 
 /**
@@ -150,7 +187,8 @@ export function resolveRange(versions, range) {
     if (matches.length === 0) {
       throw new Error(`resolveRange: 无版本满足 range=${range}（候选 ${usable.length} 个）`)
     }
-    return matches.at(-1)
+    // 取 semver 优先级最高者（而非发布顺序最后一个），避免预发布/回补版本乱序导致选错
+    return [...matches].sort(compareSemver).at(-1)
   }
 
   // 比较运算符

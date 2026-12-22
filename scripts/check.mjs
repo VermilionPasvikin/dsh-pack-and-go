@@ -8,6 +8,7 @@
  * 3. SPEC 版本号一致：docs/SPEC.md 标题 ↔ README.md / docs/INDEX.md；
  * 4. DSH 基线版本一致：docs/compat/baseline/*.json 最新基线 ↔ cross-platform.yml / README / RELEASE / INDEX；
  * 5. 核心入口文档（AGENTS.md / README.md / docs/INDEX.md / docs/UPSTREAM-COMPAT.md）本地相对链接无死链。
+ * 6. SPEC v2.0 §1.2 上下文总表离线自检（防线 ① 离线部分）：三张表非空、策略合法、载体名唯一、事件分类计数与声明一致。
  */
 
 import { execFileSync } from 'node:child_process'
@@ -16,6 +17,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { compareSemver } from './compat/lib/registry.mjs'
+import { validateSpecContextTables } from './compat/audit-context.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -182,6 +184,12 @@ function main() {
     totalLinks += checkMarkdownLinks(doc)
   }
 
+  // 6. SPEC §1.2 上下文总表离线自检（validateSpecContextTables 纯离线、无网络）
+  const specCheck = validateSpecContextTables(specDoc)
+  if (!specCheck.ok) {
+    for (const message of specCheck.errors) fail(`SPEC 上下文总表自检失败 [docs/SPEC.md]: ${message}`)
+  }
+
   if (errors.length > 0) {
     console.error(`[check] 发现 ${errors.length} 项问题：`)
     for (const item of errors) console.error(`  - ${item}`)
@@ -190,7 +198,7 @@ function main() {
 
   const latestBaseline = baselineVersions[baselineVersions.length - 1]
   console.log(
-    `[check] OK: ${jsFiles.length} 个 JS/MJS 语法通过 | 版本 ${version} | SPEC ${specMatch?.[1]} | DSH 基线 ${latestBaseline} | ${totalLinks} 个文档链接有效`,
+    `[check] OK: ${jsFiles.length} 个 JS/MJS 语法通过 | 版本 ${version} | SPEC ${specMatch?.[1]} (${specCheck.counts.storageDomains}域/${specCheck.counts.headerFields}头/${specCheck.counts.eventTypes}事件) | DSH 基线 ${latestBaseline} | ${totalLinks} 个文档链接有效`,
   )
 }
 

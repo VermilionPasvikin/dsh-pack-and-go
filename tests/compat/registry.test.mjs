@@ -17,6 +17,34 @@ test('compareSemver 数值比较', () => {
   assert.equal(compareSemver('1.2.3-rc.1', '1.2.2'), 1)
 })
 
+test('compareSemver prerelease：正式版 > 同版本 prerelease', () => {
+  assert.equal(compareSemver('1.0.0', '1.0.0-rc.1'), 1)
+  assert.equal(compareSemver('1.0.0-rc.1', '1.0.0'), -1)
+  assert.equal(compareSemver('0.3.0', '0.3.0-rc.4'), 1)
+  assert.equal(compareSemver('0.2.2-rc.5', '0.2.2'), -1)
+})
+
+test('compareSemver prerelease：纯数字段按数值比较（rc.10 > rc.4）', () => {
+  assert.equal(compareSemver('0.3.0-rc.10', '0.3.0-rc.4'), 1)
+  assert.equal(compareSemver('0.3.0-rc.4', '0.3.0-rc.10'), -1)
+  assert.equal(compareSemver('0.3.0-rc.01', '0.3.0-rc.1'), 0)
+  assert.ok(compareSemver('0.3.0-rc.10', '0.3.0-rc.4') > 0)
+})
+
+test('compareSemver prerelease：数字段 < 非数字段、段多者大、按字典序', () => {
+  assert.equal(compareSemver('1.0.0-alpha', '1.0.0-beta'), -1)
+  assert.equal(compareSemver('1.0.0-beta', '1.0.0-alpha'), 1)
+  assert.equal(compareSemver('1.0.0-alpha.1', '1.0.0-alpha.beta'), -1)
+  assert.equal(compareSemver('1.0.0-alpha', '1.0.0-alpha.1'), -1)
+  assert.equal(compareSemver('1.0.0-1', '1.0.0-alpha'), -1)
+  assert.equal(compareSemver('1.0.0-alpha.beta', '1.0.0-alpha.beta.1'), -1)
+})
+
+test('compareSemver：用 sort 选出 rc.10 与正式版最大基线', () => {
+  const sorted = ['0.3.0-rc.4', '0.3.0-rc.10', '0.3.0-rc.2', '0.3.0', '0.2.2-rc.5'].sort(compareSemver)
+  assert.deepEqual(sorted, ['0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.10', '0.3.0'])
+})
+
 test('resolveRange：精确版本直接命中', () => {
   const versions = { '0.2.2-rc.2': {}, '0.2.2-rc.5': {} }
   assert.equal(resolveRange(versions, '0.2.2-rc.2'), '0.2.2-rc.2')
@@ -85,7 +113,11 @@ test('WATCH_PACKAGES 清单完整且覆盖核心契约包', () => {
     '@deepseek-ai/dsh-session-query-sqlite',
     '@deepseek-ai/dsh-client-ui-cordis',
     '@deepseek-ai/dsh-client-ui-chat',
+    '@deepseek-ai/dsh-session',
+    '@deepseek-ai/dsh-working-directory',
+    '@deepseek-ai/dsh-session-persistence-sqlite',
   ]) {
     assert.ok(WATCH_PACKAGES.includes(name), `WATCH_PACKAGES 缺少 ${name}`)
   }
+  assert.equal(WATCH_PACKAGES.length, 17, 'WATCH_PACKAGES 应为 17 个契约包')
 })

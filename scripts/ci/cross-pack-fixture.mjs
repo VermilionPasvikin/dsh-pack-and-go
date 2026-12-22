@@ -191,7 +191,9 @@ async function main() {
 
     const fixtureHome = join(sandbox, 'dsh-home')
     writeFileSync(join(sandbox, 'outside-secret.txt'), 'must-not-pack\n', 'utf8')
-    const wsPath = join(sandbox, 'ws-source', '跨平台 项目')
+    // 源工作区目录名带金丝雀前缀 `ws-canary-source`：导入后任何结构化字段（含未来未知新事件）
+    // 都不得残留它；历史正文（user/message）作为 VERBATIM 对照必须完整保留源路径。
+    const wsPath = join(sandbox, 'ws-canary-source', '跨平台 项目')
     mkdirSync(join(wsPath, 'src'), { recursive: true })
     mkdirSync(join(wsPath, 'docs'), { recursive: true })
     writeFileSync(join(wsPath, 'README.md'), `# Cross-Platform Fixture (${label})\n`, 'utf8')
@@ -282,7 +284,7 @@ async function main() {
             id: `msg-main-${label}`,
             role: 'user',
             source: { kind: 'user' },
-            content: [{ type: 'text', text: `Verify cross-platform pack from ${label}` }],
+            content: [{ type: 'text', text: `Verify cross-platform pack from ${label}; source workspace: ${wsPath}` }],
           },
         },
         {

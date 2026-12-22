@@ -24,7 +24,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { BASELINE_DIR, DEFAULT_CACHE_DIR, DEFAULT_DIST_TAG, WATCH_PACKAGES, isContractFile, resolveWatchVersions } from './config.mjs'
-import { fetchPackument, fetchTarball } from './lib/registry.mjs'
+import { compareSemver, fetchPackument, fetchTarball } from './lib/registry.mjs'
 import { parseTarGzArchive } from './lib/tar.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -52,14 +52,15 @@ function parseArgs(argv) {
   return args
 }
 
-/** 基线目录里 dshVersion 最大的快照文件（按字符串排序近似版本序）。 */
-function latestBaseline(baselineDir) {
+/** 基线目录里 dshVersion 最大的快照文件（按 SemVer 优先级比较，含 prerelease）。 */
+export function latestBaseline(baselineDir) {
   if (!existsSync(baselineDir)) fail(`基线目录不存在：${baselineDir}`)
   const names = readdirSync(baselineDir).filter((name) =>
     /^\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?\.json$/.test(name),
   )
   if (names.length === 0) fail(`基线目录没有快照：${baselineDir}`)
-  return join(baselineDir, names.sort().at(-1))
+  names.sort((a, b) => compareSemver(a.slice(0, -'.json'.length), b.slice(0, -'.json'.length)))
+  return join(baselineDir, names.at(-1))
 }
 
 async function main() {
@@ -86,11 +87,17 @@ async function main() {
   if (!target) fail(`无法确定 target 版本（dist-tags.${DEFAULT_DIST_TAG} 不存在）`)
   console.log(`[check-upstream] target=${target}`)
 
-  // 2. 版本相同 → 无变化
-  if (target === baseline.dshVersion) {
+  // 2. 逐包比对前先检查基线是否覆盖全部 WATCH_PACKAGES：
+  //    即使 target === baseline.dshVersion，只要基线快照缺少某个监控包，
+  //    也不得短路为「无变化」，必须进入逐包比对并输出 missing-in-baseline（退出码 1）。
+  const missingInBaseline = WATCH_PACKAGES.filter((name) => !baseline.packages?.[name])
+  if (target === baseline.dshVersion && missingInBaseline.length === 0) {
     console.log(JSON.stringify({ ok: true, changed: false, baseline: baseline.dshVersion, target }))
     process.exitCode = 0
     return
+  }
+  if (missingInBaseline.length > 0) {
+    console.log(`[check-upstream] 基线缺少 ${missingInBaseline.length} 个监控包：${missingInBaseline.join(', ')}`)
   }
 
   // 3. 逐包对比
@@ -100,6 +107,7 @@ async function main() {
     changed: true,
     baseline: baseline.dshVersion,
     target,
+    ...(missingInBaseline.length > 0 ? { missingInBaseline } : {}),
     packageDiffs: [],
     summary: { packagesChanged: 0, packagesSame: 0, filesChanged: 0, filesAdded: 0, filesRemoved: 0 },
   }
@@ -160,7 +168,9 @@ async function main() {
   process.exitCode = 1
 }
 
-main().catch((error) => {
-  if (!process.exitCode) process.exitCode = 2
-  process.stderr.write(`[check-upstream] ${error instanceof Error ? error.stack : String(error)}\n`)
-})
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    if (!process.exitCode) process.exitCode = 2
+    process.stderr.write(`[check-upstream] ${error instanceof Error ? error.stack : String(error)}\n`)
+  })
+}

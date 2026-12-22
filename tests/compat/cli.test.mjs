@@ -35,6 +35,8 @@ test('脚本文件存在且语法可解析', (t) => {
     'scripts/compat/freeze-baseline.mjs',
     'scripts/compat/check-upstream.mjs',
     'scripts/compat/probe-host.mjs',
+    'scripts/compat/audit-context.mjs',
+    'scripts/compat/audit-runtime-home.mjs',
     'scripts/compat/lib/tar.mjs',
     'scripts/compat/lib/registry.mjs',
     'scripts/compat/config.mjs',
@@ -102,7 +104,7 @@ test('全部基线快照文件存在且结构与哈希签名完整', () => {
   }
 })
 
-test('check-upstream：同版本检出返回无变化且退出码 0（需网络）', async (t) => {
+test('check-upstream：旧 0.3.0-rc.1 基线缺少新增 3 个监控包 → missing-in-baseline 且退出码 1（需网络）', async (t) => {
   if (!NETWORK) return t.skip('设置 DSH_COMPAT_NETWORK=1 以运行网络用例')
   const result = runNode(join(ROOT, 'scripts/compat/check-upstream.mjs'), [
     '--baseline',
@@ -111,12 +113,23 @@ test('check-upstream：同版本检出返回无变化且退出码 0（需网络�
     '0.3.0-rc.1',
   ])
   if (result === null) return t.skip('环境禁止 spawn 子进程')
-  assert.equal(result.status, 0, result.stderr)
+  // 0.3.0-rc.1.json 是 17 包扩充前的 14 包历史快照：同版本也不得直接短路 changed:false，
+  // 必须进入逐包比对并输出 missing-in-baseline（Commit 3 会把最新基线断言切到 0.3.0-rc.4.json）。
+  assert.equal(result.status, 1, result.stderr)
   const line = result.stdout.trim().split(/\r?\n/).at(-1)
-  assert.deepEqual(JSON.parse(line), {
-    ok: true,
-    changed: false,
-    baseline: '0.3.0-rc.1',
-    target: '0.3.0-rc.1',
-  })
+  const report = JSON.parse(line)
+  assert.equal(report.ok, true)
+  assert.equal(report.changed, true)
+  assert.equal(report.baseline, '0.3.0-rc.1')
+  assert.equal(report.target, '0.3.0-rc.1')
+  const expectedMissing = [
+    '@deepseek-ai/dsh-session',
+    '@deepseek-ai/dsh-session-persistence-sqlite',
+    '@deepseek-ai/dsh-working-directory',
+  ]
+  assert.deepEqual([...report.missingInBaseline].sort(), expectedMissing)
+  assert.deepEqual(
+    report.packageDiffs.filter((diff) => diff.kind === 'missing-in-baseline').map((diff) => diff.name).sort(),
+    expectedMissing,
+  )
 })
