@@ -234,7 +234,7 @@ flowchart TB
 6. **`pinned` / `archived` 采集（G-3）**：源端 `global.pinnedSessionIds` / `global.archivedSessionIds` 的成员关系写入 `manifest.sessions[].pinned` / `.archived`（缺省 `false`；均为可选字段，旧包兼容）。置顶/归档状态从原生工作区状态或 `workspace.json` 读取，不从 UI 展开态或文件名猜测。归档会话可被显式勾选（`archived: true`），工作区行级「全选」默认仍只选未归档。
 7. **`manifest.workspaces[]` 字段**：`key`、`title`、`sourcePath`、`fileCount`、`sizeBytes`、`order` 等稳定字段；`sourcePath` 仅作溯源与预览显示；`title` 取源端真实工作区标题（不是 `basename(cwd)`）。
 8. **`skippedWorkspaces`**：预检判定为不可导出/被排除的工作区在结果中列示原因；`--strict` 将警告升级为拒绝。
-9. **流式写包与取消**：`core/export-pack.js` 调 `src/core/zip-stream.js` 的 `zip-stream.js` 流式写入；取消（`AbortSignal` / `task.cancel`）抛 `E_TASK_CANCELLED`，删除不完整的目标包并保留已成功提交的别处文件；用户可重试。
+9. **流式写包与取消**：`core/export-pack.js` 调 `src/core/zip-stream.js` 的 `writeZipStream()` 流式写入；取消（`AbortSignal` / `task.cancel`）抛 `E_TASK_CANCELLED`，删除不完整的目标包并保留已成功提交的别处文件；用户可重试。
 
 ### 3.3 单次扫描 + 预检前置管线（SPEC v2.1，ADR-0026；现行 0.4.0 见 G-5）
 
@@ -263,7 +263,7 @@ flowchart TD
   E0["开始导出（Web UI / CLI）"] --> E1{"mode = 'workspaces'？"}
   E1 -- "是（仅工作区/空项目）" --> E1a["只枚举工作区；sessions = []；mode = 'workspaces'"]
   E1 -- "否（对话+工作区）" --> E2["读取工作区与会话元数据（原生服务或 workspace.json）"]
-  E1a --> E7
+  E1a --> S1["scan：scanWorkspace 单次遍历产出内存条目"]
   E2 --> E3{"会话存储是 SQLite/无 location.path？"}
   E3 -- "全选或 --strict" --> E3a["拒绝：E 系列中文提示，要求取消选择或升级插件"]
   E3 -- "混选" --> E3b["显式跳过并提示；其余会话继续"]
@@ -279,17 +279,22 @@ flowchart TD
   E5b --> E6
   E6 -- "开" --> E6a["全事件闭包收集引用附件；缺失单独报告不阻断"]
   E6 -- "显式关（--no-attachments）" --> E6b["不收集附件，结果中提示"]
-  E6a --> E7{"preflight 配置（默认开）"}
+  E6a --> E7{"includeFiles = true？"}
   E6b --> E7
-  E7 --> S1["scan：scanWorkspace 单次遍历产出内存条目"]
-  S1 --> S2["preflight：基于内存条目判定（先于任何 pack 阶段）"]
-  S2 --> S2a{"有不可导出/越界 symlink/超长路径？"}
+  E7 -- "否（仅对话与归组元数据）" --> S4["pack-sessions：原样写入会话与闭包附件（含谱系，不改写会话内容）"]
+  E7 -- "是" --> S1
+  S1 --> S2{"preflight 开关（默认开）"}
+  S2 -- "开" --> S2p["preflight：基于内存条目判定（先于任何 pack 阶段）"]
+  S2 -- "显式关（--no-preflight）" --> S3
+  S2p --> S2a{"有不可导出/越界 symlink/超长路径？"}
   S2a -- "警告（默认）" --> S3["skippedWorkspaces / conversions 记录；继续"]
   S2a -- "--strict" --> S2b["拒绝导出并列出原因"]
   S2a -- "无问题" --> S3
-  S3 --> S4["pack-sessions：会话文件（闭包谱系、单趟重绑定）"]
-  S4 --> S5{"includeFiles 或 mode='workspaces'？"}
-  S5 -- "是" --> S5a["pack-workspaces：流式写 workspaces/<key>/files/*"]
+  S3 --> S3m{"含会话（非 workspaces 模式）？"}
+  S3m -- "是" --> S4
+  S3m -- "否（仅工作区）" --> S5a["pack-workspaces：流式写 workspaces/<key>/files/*"]
+  S4 --> S5{"includeFiles = true？"}
+  S5 -- "是" --> S5a
   S5 -- "否" --> S6["verify：包级校验、中央目录、manifest 完整性"]
   S5a --> S6
   S6 --> S7{"取消或写入失败？"}
@@ -400,14 +405,14 @@ flowchart TD
   P1 --> P2{"同 ID 已存在？"}
   P2 -- "否" --> P5["action = import"]
   P2 -- "是" --> P3{"既有会话是 SQLite 或 cwd 未知？"}
-  P3 -- "是" --> P3a["overwrite 拒绝（写盘前）；skip 保持既有"]
+  P3 -- "是且策略为 overwrite" --> P3e["写盘前整包拒绝：E_PACK_INVALID（零磁盘写入）"]
+  P3 -- "是且策略为 skip" --> P4a["action = skip（不写孤儿文件）"]
   P3 -- "否" --> P4{"冲突策略？"}
-  P4 -- "skip（默认）" --> P4a["action = skip"]
-  P4 -- "overwrite" --> P4b["action = overwrite"]
+  P4 -- "skip（默认）" --> P4a
+  P4 -- "overwrite" --> P4b["action = overwrite（原地或 migrateFrom 迁移覆盖）"]
   P5 --> L1["谱系完整性收敛"]
   P4a --> L1
   P4b --> L1
-  P3a --> L1
   L1 --> L2{"子会话 origin=rewind？"}
   L2 -- "是" --> L5["放行"]
   L2 -- "否" --> L3{"父本次写入（import/overwrite）？"}
@@ -481,7 +486,7 @@ flowchart LR
 5. **`VERBATIM` 零漂移**：`V-1`~`V-4` 的所有对话表面事件、工具 `arguments`/结果文本/`stdout`/`stderr`、压缩/图片卸载事件与未知事件在**字节级**保持（未命中/未变化行原样复用原始切片；命中行只改上述结构化字段，不改同事件其它字段）。
 6. **全会话无变化 → 零拷贝**：直接返回原 `buffer`（同引用或同字节），不重压不重写。
 7. **有变化 → 重压并验证**：按 1 MB 行边界重压事件帧（首帧 Header 单独重压），继承每帧 checksum 标志（`frameChecksumFlag`），解回验证帧数与行数一致后返回新 buffer；验证失败抛 `E_SESSION_FRAME_INVALID`。
-8. **兼容薄包装**：旧 4 个导出函数 `rewriteSessionHeaderCwd`、`rewriteSessionWorkingDirectories`、`rewriteSessionFileReferences`、`normalizeSessionAgentState` **保留原签名与语义**，实现改为委托 `rebindSessionBuffer` 的兼容薄包装（接口只增不删不改义）；现行 `src/core/session-rewrite.js` 中对应职责仍由 `rewriteSessionHeader`、`rewriteSessionWorkingDirectories`、`rewriteSessionFileReferences`、`normalizeSessionAgentState` 等导出承担，`rewriteSessionCwd` / `rewriteSessionCwdFile` / `repairSessionFileReferences` 同样复用该管道。现行 `0.4.0` 的 `src/core/session-rewrite.js` 仍逐项分散改写、多轮编解码，属 `G-4` 后半差项。
+8. **兼容薄包装**：既有导出函数 `rewriteSessionHeader`、`rewriteSessionCwd`、`rewriteSessionWorkingDirectories`、`rewriteSessionFileReferences`、`normalizeSessionAgentState` **保留原签名与语义**，Phase 3 改为委托 `rebindSessionBuffer` 的兼容薄包装（接口只增不删不改义）；`rewriteSessionCwdFile` 与 `repairSessionFileReferences` 同样复用该管道。现行 `0.4.0` 的 `src/core/session-rewrite.js` 仍逐项分散改写、多轮编解码，属 `G-4` 后半差项。
 
 ### 5.3 映射与改写口径细节
 
@@ -544,7 +549,7 @@ for id in W:
 - 输入同时 `pinned: true` 与 `archived: true` 时以 `archived` 为准（归档优先）；
 - 旧包缺字段按 `false`：即对本次写入的新会话，若两个字段皆缺省则确保不在两集合（新 ID 本就不在）；
 - 原子性：CLI 先写 `<workspace.json 同目录>/.tmp-<pid>-<uuid>`（或 `<file>.tmp-<pid>-<uuid>`）再 `rename` 覆盖；写入失败不留下半写文件；与 `register` 阶段同属导入原子单元，失败回滚不出现“会话已导入但组织状态半写入”；
-- Host 通过 `workspaceRegistry` 的 `pinSession` / `unpinSession` / `archiveSession` / `unarchiveSession`（或等价快照写回）执行同一算法；`markWorkspace` 的 `sessionIds` 成员关系独立，不因归档而删除会话。
+- Host 通过 `workspaceRegistry` 的 `pinSession` / `unpinSession` / `archiveSession` / `unarchiveSession`（或等价快照写回）执行同一算法；`Workspace.sessionIds` 成员关系独立，不因归档而删除会话。
 
 ### 6.4 宿主生效与精准重启提示判定矩阵
 
@@ -577,19 +582,19 @@ for id in W:
 
 1. `buffer.length >= 4` 且 `buffer[0] === 0x23`（`#`）、`buffer[1] === 0x21`（`!`）；
 2. 首行（至首个 `\n`（`0x0A`）或最多前 **128** 字节窗口，取先到者）内**不含 `0x00`**（NUL，排除二进制误判）；`#!` 本身出现在窗口内；
-3. 跳过 `#!` 之后的可选空白（空格/制表符），紧随的字节必须是 `/`（`0x2F`）——如 `#!/bin/sh`、`#!/usr/bin/env bash`、`#!/usr/bin/env python3`、`#! /usr/bin/node` 均命中；`#!sh`、`#! /`（后面无路径）等不命中。
+3. 跳过 `#!` 之后的可选空白（空格/制表符），紧随的字节必须是 `/`（`0x2F`），且 `/` 后须紧跟至少 1 个非空白解释器路径字符——如 `#!/bin/sh`、`#!/usr/bin/env bash`、`#!/usr/bin/env python3`、`#! /usr/bin/node` 均命中；`#!sh`、`#! /`（后面无路径）等不命中。
 
 判定是纯内存 O(1)（最多读 128 字节），不落临时文件、不做系统调用；命中后施加 `chmod(target, 0o755)`，并记录 `modes.applied++`、`modes.inferredExec++`、`conversions` 追加 `{ kind: 'inferred-shebang-exec', from, to, mode: '0755' }`（100% 可追溯）。**`POSIX → POSIX` 不做 Shebang 改写**：严格按源包真实 `mode & 0o777` 保真（源端刻意 `0644` 的脚本保持 `0644`）。
 
 ### 7.3 3×3 权限设置规则矩阵（SPEC v2.1，ADR-0026 扩展 ADR-0016；现行 0.4.0 见 `G-6`）
 
-**恢复的始终是低 9 位 `mode & 0o777`**；源 `mode & 0o7000 !== 0` 时额外计 `modes.strippedSpecialBits++`（`setuid 0o4000` / `setgid 0o2000` / `sticky 0o1000` 一律剥离，POSIX 目标绝不落地特权位）。
+**POSIX 目标恢复的始终是低 9 位 `mode & 0o777`**；POSIX 目标执行权限恢复时若源 `mode & 0o7000 !== 0`，额外计 `modes.strippedSpecialBits++`（`setuid 0o4000` / `setgid 0o2000` / `sticky (0o1000)` 一律剥离，POSIX 目标绝不落地特权位）；Windows 目标忽略 POSIX 权限，统一归入 `modes.ignoredOnWin32` 不重复计入 `strippedSpecialBits`。
 
 | 源 → 目标 | 普通非可执行文件 | 源带 exec 位文件 `(mode & 0o111) !== 0` | `#!` Shebang 文本脚本（源无 exec 位） | 特权位 `mode & 0o7000` | 目录（两阶段） | 覆盖已存在只读文件（如 `.git/objects/**` `0444`） | 合并进收紧目录（`0500`/`0555`） | `chmod` 失败 |
 |---|---|---|---|---|---|---|---|---|
-| **POSIX → POSIX** | 按源 `mode & 0o777` 恢复（不推断 Shebang） | 按源 `mode & 0o777` 恢复（源端 `0755` 保持 `0755`） | **不推断**：按源真实 mode 保真（源 `0644` 保持 `0644`） | 取低 9 位；剥离特权位并计 `strippedSpecialBits` | 两阶段：先建可写 → 写完 → 深→浅按包内目录条目 `mode & 0o777` 恢复；剥离特权位 | 先 `copyFile` 备份 → 只读则临时 `chmod(target, 0o600)` → `writeFile` → 施加矩阵最终 mode | 已存在祖先目录缺少 owner `rwx` 时临时 `chmod(dir, (st.mode & 0o777) \| 0o700)`，最终 `dirMode` 压入深→浅恢复队列 | 仅 warning，不阻断；计入 `modes.failed` / `modes.dirsFailed` 并写进转换报告 |
-| **win32 / 未知源 → POSIX** | **不 `chmod`**，保持目标机默认 `0o666 & ~umask`（通常 `0644`） | **强制归一化 `chmod(target, 0o755)`**（绝不透传 Windows libuv 合成的 `0o100777`；杜绝 `0777`） | `hasValidShebang` 命中 → `chmod(target, 0o755)`；`modes.applied++`、`modes.inferredExec++`；`conversions` 记 `kind: 'inferred-shebang-exec'` | 同上，恢复仅低 9 位；源特权位计 `strippedSpecialBits` | 目标目录按规划创建；`win32` 源目录 mode 不是权限事实，不据此恢复；收紧目录仍按解锁规则处理 | 同上：备份 → POSIX 只读（`(st.mode & 0o200) === 0`）临时 `chmod(0o600)` → `writeFile` → 施加最终 mode（带 exec 位 0755 / 普通默认） | 同上：POSIX 目标临时补 owner `rwx`，深→浅恢复队列（包内有目录条目取条目 mode，否则保留原 `st.mode & 0o777`） | 仅 warning，计入 `modes.failed` / `modes.dirsFailed` |
-| **任意源 → win32** | **不 `chmod`**；路径合法性净化；普通文件按 Windows 默认语义落盘 | **不 `chmod`**；带 exec 位条目聚合 `modes.ignoredOnWin32++` | **不推断**（目标为 win32）；不 `chmod` | 不 `chmod`；特权位天然不落地，源特权位仍计 `strippedSpecialBits` | 不 `chmod`；目录正常创建；带受限权限位的条目聚合 `ignoredOnWin32++` | 若目标文件带 `FILE_ATTRIBUTE_READONLY`：备份后先 `chmod(target, 0o666)` 清除只读位 → `writeFile` → 不再恢复 POSIX 权限（保持默认） | 收紧目录在 Windows 上由 ACL 决定，不做 POSIX `chmod`；如需写前解锁仅针对只读属性，不强行改变 ACL | 忽略（不调用 `chmod`），不计 `failed`；汇总一行输出 |
+| **POSIX → POSIX** | 按源 `mode & 0o777` 恢复（不推断 Shebang） | 按源 `mode & 0o777` 恢复（源端 `0755` 保持 `0755`） | **不推断**：按源真实 mode 保真（源 `0644` 保持 `0644`） | 取低 9 位；剥离特权位并计 `strippedSpecialBits` | 两阶段：先建可写 → 写完 → 深→浅按包内目录条目 `mode & 0o777` 恢复；剥离特权位 | 先 `copyFile` 备份 → 只读则临时 `chmod(target, 0o600)` → `writeFile` → 施加矩阵最终 mode | 已存在祖先目录缺少 owner `rwx` 时临时 `chmod(dir, (st.mode & 0o777) \| 0o700)`，最终 `dirMode`（包内有目录条目取 `mode & 0o777`，否则保留原 `st.mode & 0o777`）压入深→浅恢复队列 | 仅 warning，不阻断；计入 `modes.failed` / `modes.dirsFailed` 并写进转换报告 |
+| **win32 / 未知源 → POSIX** | **不 `chmod`**，保持目标机默认 `0o666 & ~umask`（通常 `0644`） | **强制归一化 `chmod(target, 0o755)`**（绝不透传 Windows libuv 合成的 `0o100777`；杜绝 `0777`） | `hasValidShebang` 命中 → `chmod(target, 0o755)`；`modes.applied++`、`modes.inferredExec++`；`conversions` 记 `kind: 'inferred-shebang-exec'` | 同上，恢复仅低 9 位；源特权位计 `strippedSpecialBits` | 目标目录按规划创建；`win32` 源目录 mode 不是权限事实，不据此恢复；收紧目录仍按解锁规则处理 | 同上：备份 → POSIX 只读（`(st.mode & 0o200) === 0`）临时 `chmod(0o600)` → `writeFile` → 施加最终 mode（带 exec 位 0755 / 普通默认） | POSIX 目标已存在祖先目录缺 owner `rwx` 时临时补 `0o700`，写完后**仅恢复目标原目录的 `st.mode & 0o777`**（绝不采信 `win32` 包内目录条目的合成 `0766` mode） | 仅 warning，计入 `modes.failed` / `modes.dirsFailed` |
+| **任意源 → win32** | **不 `chmod`**；路径合法性净化；普通文件按 Windows 默认语义落盘 | **不 `chmod`**；带 exec 位条目聚合 `modes.ignoredOnWin32++` | **不推断**（目标为 win32）；不 `chmod` | 不 `chmod`；特权位天然不落地，统一归入 `modes.ignoredOnWin32`（不重复计 `strippedSpecialBits`） | 不 `chmod`；目录正常创建；带受限权限位的条目聚合 `ignoredOnWin32++` | 若目标文件带 `FILE_ATTRIBUTE_READONLY`：备份后先 `chmod(target, 0o666)` 清除只读位 → `writeFile` → 不再恢复 POSIX 权限（保持默认） | 收紧目录在 Windows 上由 ACL 决定，不做 POSIX `chmod`；如需写前解锁仅针对只读属性，不强行改变 ACL | 忽略（不调用 `chmod`），不计 `failed`；汇总一行输出 |
 
 **汇总与成员口径**：
 
@@ -717,7 +722,7 @@ stateDiagram-v2
   - `planImportTargets({ manifest, targetRoot, platform, registeredPathKeys, exists, existsNonEmpty })`——**纯函数，无 I/O**；返回 `{ targets: [{ workspaceKey, title, path, action, reason, conversions }], conflicts, conversions }`（四步判据见 §4.2；`exists`/`existsNonEmpty` 由调用方注入）。
   - `planImport(input)`——逐会话动作、目标 cwd、警告与映射（§4.3/§4.4）。
   - `applyImport({ buffer, sessionRoot, targetRoot, backupRoot, ... })`（`src/core/import-pack.js`，底层调用 `src/core/apply-import.js` 的暂存与 `commitStagedDirectory` 原语）——暂存写入 + 目录级 rename 提交；失败删除暂存，已覆盖文件在覆盖前备份到 `<backupRoot>/<时间戳>/workspaces/...`。**Host 命令与 CLI 共用本函数**（不再各自一套实现，ADR-0023）。
-  - `resolveWorkspaceTitle({ title, targetPath, existingPathKeys, existingTitles })`——Host 与 CLI 共用侧的侧栏标题消歧（`（导入 N）`，ADR-0023）。
+  - `resolveWorkspaceTitle({ title, targetPath, existingPathKeys, existingTitles })`——Host 与 CLI 共用的侧栏标题消歧（`（导入 N）`，ADR-0023）。
   - `sanitizeRelativePath(relative, platform)`——逐段净化，返回 `{ path, conversions[] }`（§7.1）；大小写冲突在同目录内用 `Map<小写名, 实际名>` 处理；`detectCaseCollisions` 保留用于导出预检。
   - zip 读取：`readCentralDirectory(buffer)` 只解析中央目录（不解压）；`listZip` 用它给出条目清单与压缩/解压大小；`readZip` 复用中央目录结果再解压；`maxTotalBytes` 默认 4 GiB，超出抛 `E_PACK_TOO_LARGE`（§2.3）。
 - **长任务注册表（ADR-0021）**：`src/host/task-registry.js` 的 `createTaskRegistry({ ttlMs = 30 * 60_000, now })` 返回 `{ start, poll, cancel, list, dispose }`；`start({ kind, title, run })` → `{ taskId }`；`poll(taskId, cursor)` → `{ status, frames, nextCursor, result?, error? }`（游标单调、重复 poll 幂等）；`cancel(taskId)` → `{ cancelled }`（`abort()`，检查点抛 `MoverError(ERROR_CODES.TASK_CANCELLED)`）；exec 路由 `task.start` / `task.poll` / `task.cancel` 同一 `/api/mover/exec` 入口；预计 >2 s 的 `export`/`import` 走任务通道，短操作（`list`/`find`/`size`/`inspect`）同步（§8.1/§8.2）。
@@ -730,4 +735,4 @@ stateDiagram-v2
 2. **SQLite 托管会话**：仅显式识别、跳过/拒绝覆盖，不引入 SQLite 原生驱动；新会话仍写 JSONL，由目标宿主懒迁移为 SQLite（ADR-0024 / `E-3`）。若宿主改变 `.segments/*.json` 路由格式，须触发 `SPEC §7.3` 自更新闭环（轨道 β）。
 3. **`G-1 ~ G-6` 未销账前**：`0.4.0` 现行行为与本设计/SPEC v2.1 的差异以 `SPEC §8` 为准；本文件描述的目标设计不因现行未实现而降级。
 4. **Zstd 内置能力**：依赖运行时内置 zstd（`node:zlib`）；若某安装形态缺失，按 NFR-5 启动时特性检测并降级为“不压缩 + 提示”。
-5. **宿主服务契约漂移**：`sessionPersistence` / `workspaceRegistry` 等签名以向上游巡检（`UPSTREAM-COMPAT.md` D0–D6 与三道防线）的实际宿主探针为准；本文 §9.1–§9.3 记录的是 0.2.2-rc.1 / 0.2.2-rc.5 / 0.3.0-rc.1 / 0.3.0-rc.4 已核实快照，不代表未来版本。
+5. **宿主服务契约漂移**：`sessionPersistence` / `workspaceRegistry` 等签名以上游巡检（`UPSTREAM-COMPAT.md` D0–D6 与三道防线）的实际宿主探针为准；本文 §9.1–§9.3 记录的是 0.2.2-rc.1 / 0.2.2-rc.5 / 0.3.0-rc.1 / 0.3.0-rc.4 已核实快照，不代表未来版本。

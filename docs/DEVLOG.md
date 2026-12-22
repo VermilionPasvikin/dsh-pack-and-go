@@ -351,3 +351,24 @@
 - `npm run check`、`node scripts/compat/audit-context.mjs --spec-only`、三份文档（`DESIGN.md`/`SPEC.md`/`DECISIONS.md`）相对链接检查、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过（完整输出见最终报告）。
 
 **状态**：Commit 2（`DESIGN.md` 全量重构与指针同步）完成；`G-1~G-6` 仍为 Open，待 Phase 3 代码实现并由测试销账；未 `git push`。
+
+---
+
+## 195 · 2026-12-23 · 修正 Phase 2B 验收检出的 DESIGN.md 流程图/权限矩阵偏差与 SPEC.md 格式细节
+
+**背景**：对 Phase 2B 两个提交（`e7b368b`、`f6fa6ba`）执行逐行审计后，检出 3 处会影响 Phase 3 实现的实质性文档偏差（导出流程图误标「单趟重绑定」且两模式分支汇流不严谨、导入流程图将覆盖拒绝连入写入主干、`win32 → POSIX` 合并进收紧目录误采信包内目录条目合成 mode），以及符号名、Shebang 边界、表格空行与笔误等细节，统一在本收口提交中修正。
+
+**变更**
+- `docs/DESIGN.md`：
+  - §3.5 导出流程图移除 `pack-sessions` 节点误标的「单趟重绑定」（导出原样写会话，重绑定仅在导入/`repair` 执行），拆清 `mode='workspaces'`、`includeFiles=false` 与 `preflight` 的分支流向；
+  - §4.9 导入流程图将既有会话为 SQLite / 未知 `cwd` 时的 `overwrite` 拒绝拆为独立终止节点（`E_PACK_INVALID`，零写盘），不再连入 `L1 → restore-sessions`；
+  - §7.3 权限矩阵修正 `win32 / 未知源 → POSIX` 合并进收紧目录的恢复口径为**仅恢复目标原目录 `st.mode & 0o777`**（绝不采信 `win32` 包内目录条目的合成 `0766` mode），并明确 `strippedSpecialBits` 仅在 POSIX 目标真实剥离时统计、Windows 目标统一归入 `ignoredOnWin32`；
+  - §7.2 `hasValidShebang` 补全「`/` 后须紧跟至少 1 个非空白解释器路径字符」以与 `#! /` 不命中反例一致；
+  - 修正不存在的符号名（`rewriteSessionHeaderCwd` → `rewriteSessionHeader` / `rewriteSessionCwd`，`markWorkspace` → `Workspace.sessionIds`）与三处笔误（`writeZipStream()`、`共用`、`以上游巡检`）。
+- `docs/SPEC.md`：修复 §8 Gap Matrix 中 `G-4` 与 `G-5` 之间破坏 Markdown 表格渲染的空行；将 §8 表头对齐为 `对应 v2.1 规格` 并更新说明段；移除 §4 线框中的英文变量名 `（includeFiles）`；同步 FR-9 与 §8 `G-6` 中 `win32 → POSIX` 收紧目录恢复、`hasValidShebang` 边界与 `strippedSpecialBits` 的一致性口径（§1.2.2–§1.2.4 三张表零改动）。
+- `docs/INDEX.md` / `docs/DEVLOG.md`：更新最近变更指针至 DEVLOG 195 并追加本条。
+
+**验证**
+- `npm run check`、`node scripts/compat/audit-context.mjs --spec-only`、三份文档互链校验、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过。
+
+**状态**：Phase 2B 验收收口完成，工作区干净（未 `git push`）。
