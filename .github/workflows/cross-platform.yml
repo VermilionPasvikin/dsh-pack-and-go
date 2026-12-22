@@ -5,7 +5,7 @@ name: cross-platform
 #    unit + e2e + compat 全量测试，并通过 `scripts/ci/cross-pack-fixture.mjs` 验证
 #    `npm pack` 发布包脱离源码树的 CLI 安装态，同时在 Windows 与 Linux 真机生成
 #    全特征 `.dshpack` 迁移包工件；
-# 2. host-boot：在 ubuntu 与 windows 双平台安装真实 `@deepseek-ai/dsh@0.3.0-rc.1`，
+# 2. host-boot：在 ubuntu 与 windows 双平台安装真实 `@deepseek-ai/dsh@0.3.0-rc.4`，
 #    从 `.tgz` 产物安装本插件，双向交叉导入对方平台生成的 `.dshpack`（Win→Linux、
 #    Linux→Win），串联执行 IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD 探针，
 #    验证真实宿主加载、会话投影、事件/路径净化与命令执行。
@@ -95,7 +95,7 @@ jobs:
       - name: 安装 DSH CLI 与 pnpm
         run: |
           npm install -g pnpm@11
-          npm install -g @deepseek-ai/dsh@0.3.0-rc.1
+          npm install -g @deepseek-ai/dsh@0.3.0-rc.4
           dsh --version
       - name: 一次性 DSH_HOME 安装 .tgz 并交叉导入验证
         run: >-

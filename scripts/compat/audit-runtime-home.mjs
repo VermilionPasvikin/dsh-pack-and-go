@@ -506,7 +506,7 @@ export function scanDshHomeFootprint(options = {}) {
     { rule: 'SPEC E-3 sessions/.segments/*.json 路由标记', test: (rel) => /^sessions\/\.segments\/[^/]+\.json$/.test(rel) },
     { rule: '会话写锁 session.lock（dsh-session-persistence-jsonl lease.ts LEASE_FILENAME）', test: (rel) => /^sessions\/[^/]+\/[^/]+\/session\.lock$/.test(rel) },
     ...excludedDomains.map((domain) => ({
-      rule: `SPEC §1.2.2 BOUNDARY_EXCLUDE 存储域 ${domain.name}（${domain.policy}）`,
+      rule: `SPEC §1.2.2 BOUNDARY_EXCLUDE 存储域 ${domain.rawName ?? domain.name}`,
       test: domain.dynamic
         ? (rel) => rel.startsWith(`storages/${domain.name}`) && rel.length > `storages/${domain.name}`.length
         : (rel) => rel.startsWith(`storages/${domain.name}.`) || rel.startsWith(`storages/${domain.name}/`),

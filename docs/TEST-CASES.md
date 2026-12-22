@@ -99,7 +99,7 @@
 | Job | 平台 | 内容 | 判据 |
 |---|---|---|---|
 | `test` | ubuntu-latest（Node 24.22.3 / 26.x）、macos-latest、windows-latest（Node 24.22.3） | `npm run check` + `unit` / `e2e` / `compat` 全量测试 + `scripts/ci/cross-pack-fixture.mjs`（`npm pack` `.tgz` 脱离源码树 CLI 往返 + 真机生成 `fixture-win32.dshpack` / `fixture-linux.dshpack` 工件） | 全矩阵 0 失败（POSIX-only 用例在 Windows 上按预期 skip）；`.tgz` 白名单无遗漏且外部 CLI 可执行 |
-| `host-boot` | ubuntu-latest（消费 Win 包）、windows-latest（消费 Linux 包）（Node 24.22.3） | `npm i -g pnpm@11 @deepseek-ai/dsh@0.3.0-rc.1` → `scripts/ci/run-host-boot.mjs`（一次性 `DSH_HOME` 安装 `.tgz`，交叉导入对方平台 `.dshpack`，串联执行 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD`） | 命令与 `/api/mover/exec` 已注册，无 `pending` / `*-FAILED` / `CORRUPT_SESSION`；导入会话 `formatStatus:"current"`、`hasProjections:true`、`agentAvailable:true`；`/mover list` 返回 `success`；磁盘事件已改写且 `host` 已剥离、非法文件名/大小写冲突已净化 |
+| `host-boot` | ubuntu-latest（消费 Win 包）、windows-latest（消费 Linux 包）（Node 24.22.3） | `npm i -g pnpm@11 @deepseek-ai/dsh@0.3.0-rc.4` → `scripts/ci/run-host-boot.mjs`（一次性 `DSH_HOME` 安装 `.tgz`，交叉导入对方平台 `.dshpack`，串联执行 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD`；第 5 步磁盘断言后自动执行防线 ②/③ `audit-runtime-home`，写 `<log-dir>/runtime-audit.json` 并断言 `audit.ok === true`） | 命令与 `/api/mover/exec` 已注册，无 `pending` / `*-FAILED` / `CORRUPT_SESSION`；导入会话 `formatStatus:"current"`、`hasProjections:true`、`agentAvailable:true`；`/mover list` 返回 `success`；磁盘事件已改写且 `host` 已剥离、非法文件名/大小写冲突已净化；落盘审计 `residueCount=0`、`unclassifiedFiles=[]`，`VERBATIM` 历史正文金丝雀正向保留（`verbatimCanary.found:true`），`--allow-open-gaps` 仅允许过渡期缺口编号并记入 `exemptedGaps` |
 
 **执行方式**
 

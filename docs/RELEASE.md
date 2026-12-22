@@ -29,7 +29,7 @@
 
 ## 0. 前置条件
 
-- Node.js `^24.22.3 || >=26.13.1`；DSH `>=0.2.0 <0.4.0`（当前验证：DSH 0.3.0-rc.1；检出报告 `docs/compat/reports/detect-0.3.0-rc.1.md`，修复记录 `docs/compat/reports/fix-0.3.0-rc.1.md`，基线 `docs/compat/baseline/0.3.0-rc.1.json`）
+- Node.js `^24.22.3 || >=26.13.1`；DSH `>=0.2.0 <0.4.0`（当前验证：DSH `0.3.0-rc.4`，本地 Windows 真实宿主全链路探针 + 三道完备性防线通过；检出报告 `docs/compat/reports/detect-0.3.0-rc.4.md`，无代码修复记录，17 契约包基线 `docs/compat/baseline/0.3.0-rc.4.json`；历史 `0.3.0-rc.1` 修复记录 `docs/compat/reports/fix-0.3.0-rc.1.md`；云端双平台 CI 历史全绿为 `0.3.0-rc.1` / run `49310527234`，`0.3.0-rc.4` 待 push 后复验）
 - npm 已登录且能发布 `dsh-pack-and-go`：`npm whoami`
 - GitHub 已登录（后续更新 dsh-market 条目用）：`gh auth status`
 - 版本号在 `package.json`：`0.4.0`；`engines.dsh` 已声明

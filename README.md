@@ -36,9 +36,9 @@
 
 | 平台 | 状态 |
 |---|---|
-| Windows 10/11 | ✅ 全链路验证 + CI 通过（2026-12-14 云端真实 DSH 0.3.0-rc.1 宿主双向交叉导入 `host-boot` 通过；本地探针已通过） |
+| Windows 10/11 | ✅ **本地 Windows 真实 DSH `0.3.0-rc.4` 宿主全链路探针 + 三道完备性防线通过（2026-12-22）**；云端双平台 CI 历史全绿记录为 `0.3.0-rc.1`（run `49310527234`，待 push 后复验 `0.3.0-rc.4`） |
 | macOS | ✅ CI 全量通过 + 真实 CDP UI 专项通过 |
-| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH 0.3.0-rc.1 宿主双向交叉导入 `host-boot`（2026-12-14 云端通过） |
+| Linux（含服务器） | ✅ CI 全量通过 + 真实 DSH `0.3.0-rc.1` 宿主双向交叉导入 `host-boot`（2026-12-14 云端 run `49310527234` 全绿；待 push 后复验 `0.3.0-rc.4`） |
 | WSL / Termux | 🧪 按 Node 运行环境支持（未单独验证） |
 
 要求：**Node.js `^24.22.3 || >=26.13.1`**、装有 DSH 的任意 profile。
@@ -80,7 +80,7 @@ dsh plugin --profile <profile> add ./dsh-pack-and-go-0.4.0.tgz
 
 也可以在 DSH 插件管理页添加本地路径，或直接输入 npm / GitHub 坐标。安装后侧边栏出现「**迁移对话或工作区**」入口。
 
-> 兼容性：DSH `>=0.2.0 <0.4.0`（当前 0.3.0-rc.1 已验证，2026-12-14 检出报告见 [`docs/compat/reports/detect-0.3.0-rc.1.md`](docs/compat/reports/detect-0.3.0-rc.1.md)，修复记录见 [`docs/compat/reports/fix-0.3.0-rc.1.md`](docs/compat/reports/fix-0.3.0-rc.1.md)）；Node.js `^24.22.3 || >=26.13.1`。
+> 兼容性：DSH `>=0.2.0 <0.4.0`（当前 `0.3.0-rc.4` 已被本地真实宿主全链路探针与三道完备性防线验证，2026-12-22 检出报告见 [`docs/compat/reports/detect-0.3.0-rc.4.md`](docs/compat/reports/detect-0.3.0-rc.4.md)，冻结基线见 [`docs/compat/baseline/0.3.0-rc.4.json`](docs/compat/baseline/0.3.0-rc.4.json)；历史 `0.3.0-rc.1` 修复记录见 [`docs/compat/reports/fix-0.3.0-rc.1.md`](docs/compat/reports/fix-0.3.0-rc.1.md)）；Node.js `^24.22.3 || >=26.13.1`。
 >
 > 0.4.0 行为变更（ADR-0024）：适配 DSH 0.3.0-rc.1（`engines.dsh >=0.2.0 <0.4.0`），Node 要求提升至 `^24.22.3 || >=26.13.1`；双事件改写 `working-directory/change` / `workspace-root/change` 并剥离远端 `data.host`；`origin=side` 随父导出、`rewind` 不自动连带旧父；SQLite 托管会话置灰/拒绝导出与覆盖；并修复 tarball 哈希、会话标题 `session/title`、工作区路径大小写、进度条 TDZ 与宿主自检探针。
 >
@@ -215,7 +215,12 @@ flowchart LR
 node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"
 ```
 
-Linux / macOS / Windows（含 Node 24.22.3 与 Node 26）CI 覆盖全量单测、E2E、compat 与 `.tgz` 脱离源码树交付态校验，并在 Ubuntu 与 Windows 双向交叉运行真实 DSH 0.3.0-rc.1 宿主 `host-boot` 探针（2026-12-14 云端 CI run `49310527234` 全绿；Windows 本地宿主全链路探针已通过）。另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
+Linux / macOS / Windows（含 Node 24.22.3 与 Node 26）CI 覆盖全量单测、E2E、compat 与 `.tgz` 脱离源码树交付态校验，并在 Ubuntu 与 Windows 双向交叉运行真实 DSH 宿主 `host-boot` 探针。**已验证状态如实区分**：
+
+- **本地 Windows `0.3.0-rc.4`（2026-12-22）**：真实宿主全链路探针通过（`cross-pack-fixture` + `run-host-boot`，`win32` / `source=local`），并自动执行防线 ②（源绑定金丝雀残留扫描，含未知事件深扫与 `VERBATIM` 正向保留断言）与防线 ③（`DSH_HOME` 落盘文件差集），`runtime-audit.json` 为 `ok:true`、`residueCount:0`、`unclassifiedFiles:[]`；防线 ① `audit-context --target 0.3.0-rc.4` 差集归零（17 契约包基线见 [`docs/compat/baseline/0.3.0-rc.4.json`](docs/compat/baseline/0.3.0-rc.4.json)，报告见 [`docs/compat/reports/detect-0.3.0-rc.4.md`](docs/compat/reports/detect-0.3.0-rc.4.md)）。
+- **云端双平台 CI 历史全绿记录（`0.3.0-rc.1`，2026-12-14，run `49310527234`）**：Ubuntu 与 Windows 双向交叉 `host-boot` 通过；**待 push 后复验 `0.3.0-rc.4`**（本轮按纪律未推送，新版 `cross-platform.yml` 与 `upstream-watch.yml` 尚未在 GitHub Actions 实际触发）。
+
+另有 CDP 无头浏览器用例覆盖真实 UI 路径（导出/导入/冲突/迁移提示/仅工作区）。
 
 ---
 

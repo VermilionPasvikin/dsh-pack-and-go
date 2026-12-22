@@ -85,13 +85,18 @@ test('全部基线快照文件存在且结构与哈希签名完整', () => {
   const files = readdirSync(baselineDir)
     .filter((name) => name.endsWith('.json'))
     .sort()
-  assert.ok(files.includes('0.3.0-rc.1.json'), '缺少最新基线 0.3.0-rc.1.json')
+  assert.ok(files.includes('0.3.0-rc.1.json'), '缺少历史基线 0.3.0-rc.1.json')
+  assert.ok(files.includes('0.3.0-rc.4.json'), '缺少最新基线 0.3.0-rc.4.json')
   for (const file of files) {
     const version = file.slice(0, -'.json'.length)
     const snapshot = JSON.parse(readFileSync(join(baselineDir, file), 'utf8'))
     assert.equal(snapshot.schemaVersion, 1, `${file} schemaVersion`)
     assert.equal(snapshot.dshVersion, version, `${file} dshVersion`)
-    assert.ok(Object.keys(snapshot.packages).length >= 14, `${file} 基线包数量异常`)
+    if (file === '0.3.0-rc.4.json') {
+      assert.equal(Object.keys(snapshot.packages).length, 17, `${file} 最新基线应包含 17 个契约包`)
+    } else {
+      assert.ok(Object.keys(snapshot.packages).length >= 14, `${file} 历史基线包数量异常`)
+    }
     for (const [name, entry] of Object.entries(snapshot.packages)) {
       assert.equal(typeof entry.version, 'string', `${file} ${name}.version`)
       assert.equal(typeof entry.integrity, 'string', `${file} ${name}.integrity`)
@@ -114,7 +119,7 @@ test('check-upstream：旧 0.3.0-rc.1 基线缺少新增 3 个监控包 → miss
   ])
   if (result === null) return t.skip('环境禁止 spawn 子进程')
   // 0.3.0-rc.1.json 是 17 包扩充前的 14 包历史快照：同版本也不得直接短路 changed:false，
-  // 必须进入逐包比对并输出 missing-in-baseline（Commit 3 会把最新基线断言切到 0.3.0-rc.4.json）。
+  // 必须进入逐包比对并输出 missing-in-baseline。
   assert.equal(result.status, 1, result.stderr)
   const line = result.stdout.trim().split(/\r?\n/).at(-1)
   const report = JSON.parse(line)
@@ -132,4 +137,22 @@ test('check-upstream：旧 0.3.0-rc.1 基线缺少新增 3 个监控包 → miss
     report.packageDiffs.filter((diff) => diff.kind === 'missing-in-baseline').map((diff) => diff.name).sort(),
     expectedMissing,
   )
+})
+
+test('check-upstream：最新基线 0.3.0-rc.4 对同版本目标 changed:false 且退出码 0（需网络）', async (t) => {
+  if (!NETWORK) return t.skip('设置 DSH_COMPAT_NETWORK=1 以运行网络用例')
+  const result = runNode(join(ROOT, 'scripts/compat/check-upstream.mjs'), [
+    '--baseline',
+    join(ROOT, 'docs/compat/baseline/0.3.0-rc.4.json'),
+    '--target',
+    '0.3.0-rc.4',
+  ])
+  if (result === null) return t.skip('环境禁止 spawn 子进程')
+  assert.equal(result.status, 0, result.stderr)
+  const line = result.stdout.trim().split(/\r?\n/).at(-1)
+  const report = JSON.parse(line)
+  assert.equal(report.ok, true)
+  assert.equal(report.changed, false)
+  assert.equal(report.baseline, '0.3.0-rc.4')
+  assert.equal(report.target, '0.3.0-rc.4')
 })
