@@ -205,3 +205,21 @@
 - `git diff --check`：无告警；改动范围仅限 `docs/DECISIONS.md`、`docs/SPEC.md`、`README.md`、`docs/INDEX.md`、`docs/DEVLOG.md` 5 个文件。未改 `src/`、`tests/`、`scripts/`、`docs/DESIGN.md`、`docs/UPSTREAM-COMPAT.md`、`docs/TEST-CASES.md`、`docs/RELEASE.md`、`AGENTS.md`、`package.json` 及 `docs/archive/`；未触碰真实 `~/.dsh`、未 `git push`。
 
 **状态**：需求规格 v2.0 与 ADR-0025 已定稿并提交；G-1~G-4 留待下一阶段逐项销账，关闭前 0.4.0 实现不得宣称已满足对应 v2.0 判据。
+
+## 188 · 2026-12-22 · 修正 SPEC v2.0 验收审计检出的术语混写、笔误与附录重复表
+
+**背景**：审计 `451d7e4`（SPEC v2.0 重构）时发现 4 处把 `formatStatus: "current"` 与 `workingDirectory` 投影值混写的表述、3 处轻微笔误、基线版本标注措辞以及附录重复拷贝全量 ADR 表的双维护风险。
+
+**变更**
+- `docs/SPEC.md`：
+  - 将 §1.1 EQ-3、§6.3、§7.3、§8 G-2 中的投影验收表述统一拆清为 `formatStatus: "current"`、`hasProjections: true`、`agentAvailable: true` 与 `workingDirectory` 投影值；
+  - 修正 3 处笔误（`外层特性冻结` → `外围特性冻结`、`如果文件名非法` → `如文件名非法`、`` `nodes/path` 的 `path` `` → `工作区记录的 \`path\``）；
+  - §1.2 基线说明明确区分「参考 `0.3.0-rc.4` 源码清点」与「当前仓库冻结基线以 `docs/INDEX.md` 为准」；
+  - 附录中重复的 25 行 ADR 速查表收敛为指向 `docs/DECISIONS.md` 的单一真源指针。
+- `docs/INDEX.md`：最近变更指针更新至 DEVLOG 188。
+- `docs/DEVLOG.md`：追加本条。
+
+**验证**
+- `npm run check` 与 `git diff --check` 通过。
+
+**状态**：SPEC v2.0 验收收尾完成，可进入下一阶段（`UPSTREAM-COMPAT` / `DESIGN` / `G-1~G-4` 销账）。

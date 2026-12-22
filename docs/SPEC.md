@@ -3,7 +3,7 @@
 > 状态：**现行基线 v2.0**（2026-12-22；外围特性冻结 · 上下文等价随宿主受控演进，须经 ADR 升版；历史版本演进摘要见文末附录）。
 > 冻结规则：任何需求变更必须先写 ADR（`docs/DECISIONS.md`）、再更新本文件并升版本号；宿主上下文结构变化触发规格更新的流程见 §7。
 > **北极星**：导入另一台机器/平台的 DSH 后，使用体验就像该工作从一开始就在目标机器目标目录原生进行一样——除本规格显式声明的物理/安全非等价边界外。
-> 本版取代 v1.10；决策依据见 [ADR-0025](DECISIONS.md)（外层特性冻结、目标机原生等价性模型、四项规格补完、规格自演进协议）。
+> 本版取代 v1.10；决策依据见 [ADR-0025](DECISIONS.md)（外围特性冻结、目标机原生等价性模型、四项规格补完、规格自演进协议）。
 
 ---
 
@@ -74,7 +74,7 @@
 
 #### EQ-3 无缝续写与执行环境等价
 
-- 普通会话与 `side` 会话在目标机可激活并续写：激活检查给出 `agentAvailable: true`，宿主投影的 `current` 为映射后的目标工作目录，可继续发消息；
+- 普通会话与 `side` 会话在目标机可激活并续写：激活检查给出 `formatStatus: "current"`、`hasProjections: true`、`agentAvailable: true`，`workingDirectory` 投影值为映射后的目标工作目录，可继续发消息；
 - 会话头 `header.cwd`、双工作目录事件（`working-directory/change.data.cwd`、`workspace-root/change.data.cwd`）与工具调用/结果元数据 `data.meta.cwd` 均重绑定到目标目录；
 - **未归入工作区会话（无 `workspaceKey`）**：导入时重绑定到 `<目标目录>/_ungrouped`，自动创建该真实目录，但**绝不将其登记进 `workspaceRegistry`**——满足目标机 `isAbsolute` 与目录存在性，保证跨平台可打开续写，又防止被后续登记的工作区误吞并，忠实保留“未分组”视图；
 - **环境本地化（LOCALIZE_ENV）跨客户端统一生效**：凡跨客户端/重定位导入（跨 OS，以及同 OS 跨机器/跨实例/跨安装形态/换目录，例如 Windows 台式机 → Windows 笔记本）一律剥离 `workspace-root/change.data.host` 回落目标本机，并把源机 `permission/preset = 'auto'` 连同其伴随 `sandbox/mode = 'danger-full-access'`、`approval/policy = 'never'` 归一化为 `permission/preset = 'workspace-write'`、`sandbox/mode = 'workspace-write'`、`approval/policy = 'ask'`（不再仅以跨 OS 为条件；见 §8 G-1）。
@@ -91,7 +91,7 @@
 
 ### 1.2 上下文载体与重绑定策略分类总表
 
-**基线**：DSH `0.3.0`（`0.3.0-rc.4` 源码与运行时探针核对）全量存储域、`SessionHeader` 全部字段与 `KNOWN_SESSION_EVENT_TYPES` 的 65 种持久化事件；外加 DSH_HOME 顶层资产。宿主新版本新增的载体必须在 §7 的协议下更新本表。
+**基线**：DSH `0.3.0`（参考 `0.3.0-rc.4` 源码与运行时探针清点；当前仓库冻结的兼容基线版本以 [docs/INDEX.md](INDEX.md) 为准）全量存储域、`SessionHeader` 全部字段与 `KNOWN_SESSION_EVENT_TYPES` 的 65 种持久化事件；外加 DSH_HOME 顶层资产。宿主新版本新增的载体必须在 §7 的协议下更新本表。
 
 **五种策略的定义（每个载体行只标一种；同一字段不得同时归两种策略）**：
 
@@ -131,7 +131,7 @@
 | E-1 | `BOUNDARY_EXCLUDE` | 历史消息自然语言、推理文本与旧工具 `stdout`/`stderr` 文本中的源机路径 | 作为历史快照保真**不改写**；不承诺这些文本中的源机路径在目标机存在或可点击（可点击交付物走 R-6） |
 | E-2 | `BOUNDARY_EXCLUDE` | 源机瞬态运行态与外部资产：活跃写锁、`job/registered` 后台进程、`schedule/change` 宿主定时器、`.credentials.yaml`、`~/.agents`、`profiles/*` 插件本体、`profiles/*/node_modules`、`cache`、`llm-deepseek`、`dsh-runtimes`、`electron` | 不迁移、不重建为活跃进程/定时器/权限；事件记录如保留仅作历史/兼容呈现，目标端不得据其启动源机后台任务；凭据/插件缺失在清单中说明，不阻断会话/工作区主体 |
 | E-3 | `BOUNDARY_EXCLUDE` | 实验性非 JSONL 会话存储（SQLite `sessions/.segments/*.json` 路由标记，或无 `location.path` 的会话快照） | **显式识别**：UI 列表标注/置灰，CLI 标注/报错；导出默认禁用/跳过并报告，混选报错，`--strict` 拒绝；导入禁止覆盖（`sqlite-storage` 不可覆盖；`skip` 不写孤儿 JSONL；`overwrite` 在写盘前以 `PACK_INVALID` 拒绝）；不引入 SQLite 原生驱动；全新会话仍写 JSONL，由目标宿主按自身策略懒迁移为 SQLite；未知字段/版本不猜测 |
-| E-4 | `BOUNDARY_EXCLUDE` | 目标 OS 物理不可表示项（如果文件名非法、大小写冲突、Windows 长路径无法表示、损坏/越界/无法表示的符号链接、不可解码编码） | 不是静默丢弃：按 FR-9 确定性重命名/解引用/跳过并在转换报告逐项记录；100% 可追溯（EQ-4） |
+| E-4 | `BOUNDARY_EXCLUDE` | 目标 OS 物理不可表示项（如文件名非法、大小写冲突、Windows 长路径无法表示、损坏/越界/无法表示的符号链接、不可解码编码） | 不是静默丢弃：按 FR-9 确定性重命名/解引用/跳过并在转换报告逐项记录；100% 可追溯（EQ-4） |
 
 #### 1.2.2 DSH 0.3.0 全量存储域（`storageDomain`）归类
 
@@ -152,7 +152,7 @@
 | `im_session_commands` | 实验性 IM 会话命令域 | `BOUNDARY_EXCLUDE` | 外部渠道命令状态，不迁移 |
 | `im_telegram` | 实验性 Telegram 集成域 | `BOUNDARY_EXCLUDE` | 外部渠道集成状态，不迁移 |
 
-> 说明：这些是 DSH `0.3.0`（rc.4 源码清点）`storageDomain` 定义的全部域；仅 `workspace` 属于迁移用户上下文，其余为派生/瞬态/宿主外部状态，统一显式 `BOUNDARY_EXCLUDE`。未来新增域名按 §7 先归类再入库。`storages/` 之外的核心资产（`sessions/`、`attachments/`、`profiles/`、`.credentials.yaml`、`~/.agents` 等）按下方 Header/事件/资产规则处理。
+> 说明：这些是 DSH `0.3.0`（参考 `0.3.0-rc.4` 源码清点）`storageDomain` 定义的全部域；仅 `workspace` 属于迁移用户上下文，其余为派生/瞬态/宿主外部状态，统一显式 `BOUNDARY_EXCLUDE`。未来新增域名按 §7 先归类再入库。`storages/` 之外的核心资产（`sessions/`、`attachments/`、`profiles/`、`.credentials.yaml`、`~/.agents` 等）按下方 Header/事件/资产规则处理。
 
 #### 1.2.3 SessionHeader 字段逐项归类（DSH 0.3.0）
 
@@ -172,7 +172,7 @@
 
 #### 1.2.4 `KNOWN_SESSION_EVENT_TYPES` 全量 65 种事件逐项归类
 
-> 按**主要策略**每行归入一类（`REMAP_PATH` 6 + `LOCALIZE_ENV` 3 + `BOUNDARY_EXCLUDE` 2 + `VERBATIM` 54 = 65）；同一事件内不同字段按 §1.2.1 行处理（如 `workspace-root/change` 的 `data.cwd` 按 R-5 而 `data.host` 按 L-1；`tool/call`/`tool/result` 的 `meta.cwd` 按 R-7，其文本按 V-1/V-2）。事件名全集与 DSH 0.3.0-rc.4 的 `KNOWN_SESSION_EVENT_TYPES` 一致。
+> 按**主要策略**每行归入一类（`REMAP_PATH` 6 + `LOCALIZE_ENV` 3 + `BOUNDARY_EXCLUDE` 2 + `VERBATIM` 54 = 65）；同一事件内不同字段按 §1.2.1 行处理（如 `workspace-root/change` 的 `data.cwd` 按 R-5 而 `data.host` 按 L-1；`tool/call`/`tool/result` 的 `meta.cwd` 按 R-7，其文本按 V-1/V-2）。事件名全集参考 DSH `0.3.0-rc.4` 的 `KNOWN_SESSION_EVENT_TYPES` 清点。
 
 | # | 事件类型 | 策略 | 处理要点 |
 |---|---|---|---|
@@ -703,7 +703,7 @@ workspaces/
   - `encodeSegment(raw)`：只保留 `[A-Za-z0-9._-]`，其余按 JS UTF-16 code unit 转 `~XXXX`（大写 4 位），`~` 本身也转义；`.`→`~002E`、`..`→`~002E~002E`。
   - `projectKey(cwd)`：把 `/`、`\`、`:` 统一折叠为 `-`（连续合并），其余非法字符 `~XXXX`，去掉前导 `-`，截断 251，外层包 `--…--`；无 cwd 用 `_no-cwd`。同一路径的 Windows/POSIX 写法因分隔符折叠落到同一目录键；键基于原始字符串，不做 realpath、不改大小写。v2.0 重绑定时必须按**目标 cwd** 重新计算（R-2）。
 - **Header 与投影校验**：`packages/core/session` 的 header 校验使用 `node:path` 的 `isAbsolute`；Linux/macOS 上 `isAbsolute('C:\\x') === false`，带 Windows cwd 的会话会被判非法无法打开；反向（POSIX→Windows）虽通过绝对性检查但指向不存在路径与工作区归属失败。`@deepseek-ai/dsh-working-directory` 的投影把最近一次工作目录事件（`working-directory/change` 或 `workspace-root/change`）的 `data.cwd` 作为运行时状态并用同一个 `isAbsolute` 校验——结构化路径残留/未映射会导致「历史加载失败 … Invalid input」或指向不存在源机主机。因此 EQ-3 的重绑定与 host 剥离是打开/续写的必要条件。
-- **工作区路径校验**：`fullyQualifiedWorkspacePath` 在 win32 要求盘符绝对路径（拒绝 `\`、`/` 根、`C:work`），POSIX 要求 `posix.isAbsolute`；`realpathNormalize` 要求路径**已存在**并经 `realpath` 规范化；唯一性 = 规范化字符串相等（符号链接会碰撞）；`nodes/path` 的 `path` 必须为目标平台合法已存在绝对目录。
+- **工作区路径校验**：`fullyQualifiedWorkspacePath` 在 win32 要求盘符绝对路径（拒绝 `\`、`/` 根、`C:work`），POSIX 要求 `posix.isAbsolute`；`realpathNormalize` 要求路径**已存在**并经 `realpath` 规范化；唯一性 = 规范化字符串相等（符号链接会碰撞）；工作区记录的 `path` 必须为目标平台合法已存在绝对目录。
 - **归属规则**：工作区是“目录 + 标题”的持久记录；会话按目录归组——会话 `cwd` 解析到工作区目录才落到该工作区（workspace 会话在目标端出现在侧边栏须同时满足 header cwd 是真实存在目录且该目录已登记为工作区）。v2.0 的未分组例外：无 `workspaceKey` 的会话落 `<目标目录>/_ungrouped`、**不登记**，仅在独立“未归入工作区”视图展示，不被任何工作区吞并。
 - **附件库**：`<DSH_HOME>/attachments/v1` 内容寻址、同内容只存一份、永不被自动删除；官方定位为“本机对象”，不提供跨机同步，故迁移工具自己按引用复制（B-3/FR-13）。
 - **`DSH_HOME` 解析**：`$DSH_HOME` 非空则用之，否则 `~/.dsh`，支持 `~` 展开；所有平台默认 `~/.dsh`，但可被环境变量、容器部署、Python SDK `dshHome` 覆盖任意路径。会话持久化 `root` 是配置项（必填），不假设一定在 `DSH_HOME` 下；必须从 `sessionPersistence.list()` 快照的 `location.path` 取真实绝对路径（无 `location.path` 的 SQLite 条目按 E-3 边界处理）。
@@ -735,7 +735,7 @@ workspaces/
 
 1. **跨平台结构化重绑定**：Windows 包 → POSIX 规则校验（一次性环境）：会话 `header.cwd` 已改写且目标 `isAbsolute` 通过并指向真实目标目录；`working-directory/change`（兼容 0.2.x）与 `workspace-root/change` 的 `data.cwd` 均已按映射改写；`workspace-root/change.data.host` 已剥离；目标 `working-directory/change` 与 `workspace-root/change` 事件的投影不再失败；`deliverables`/`tool.meta.cwd` 按 §1.2 R-6/R-7 改写，历史正文不改。反向 POSIX→Windows 同样验证。
 2. **同平台跨机 LOCALIZE_ENV（v2.0 增补，G-1）**：Windows 台式机（一次性 `DSH_HOME` A）导出含 `permission/preset='auto'` + `sandbox/mode='danger-full-access'` + `approval/policy='never'` + 非空 `workspace-root/change.data.host` 的会话；在 Windows 笔记本/另一 Windows 实例（`DSH_HOME` B，不同目标目录）导入后：`data.host` 已剥离；三个事件值分别为 `workspace-write` / `workspace-write` / `ask`（归一化为 `permission/preset='workspace-write'`、`sandbox/mode='workspace-write'`、`approval/policy='ask'`）；不能再因 `source.platform === targetPlatform` 跳过本地化。跨平台路径同样满足；非 `auto` 的显式权限预设保持不变；`repair` 对已导入会话同样把同 OS 的 `auto` 归一化。
-3. **可激活与续写**：在一次性目标 `DSH_HOME` 中，普通会话与 `side` 会话经真实 DSH 宿主加载后激活检查返回 `agentAvailable: true`，投影状态 `current` 等于映射后的目标工作目录（`header.cwd` 对应目录）；可继续发送消息并产生新的持久化事件，UI/API 不出现「历史加载失败」/「Session unavailable」。未分组会话在 `<目标目录>/_ungrouped` 上同样可打开、可激活续写。
+3. **可激活与续写**：在一次性目标 `DSH_HOME` 中，普通会话与 `side` 会话经真实 DSH 宿主加载后激活检查返回 `formatStatus: "current"`、`hasProjections: true`、`agentAvailable: true`，且 `workingDirectory` 投影值等于映射后的目标工作目录（`header.cwd` 对应目录）；可继续发送消息并产生新的持久化事件，UI/API 不出现「历史加载失败」/「Session unavailable」。未分组会话在 `<目标目录>/_ungrouped` 上同样可打开、可激活续写。
 4. **历史不回写**：上述改写不改变历史消息自然语言、工具 `arguments`、`tool/result.message`/stdout/stderr 与推理文本中的源机路径文字（VERBATIM/E-1），也不改写与被迁移工作无关的其它会话。
 5. **静态字段无残留（与 §7 约束②联动）**：对导入后的结构化字段（header、目录键、工作区登记、两类工作目录事件、`deliverables`、`tool.meta.cwd`、`data.host`）扫描，不得存在仍指向源机路径/源机 host 的绑定。
 
@@ -794,7 +794,7 @@ workspaces/
 | ① 新增持久化域或后端 | 新 `storageDomain`、新 `sessions` 存储（SQLite/其它）、附件新布局 | §1.2.2/§1.2.5 归类、`BUNDLE_CLOSURE`/`BOUNDARY_EXCLUDE` 决定、包格式 |
 | ② Header 新增字段或枚举 | `SessionHeader` 新键、`origin` 新取值、版本号升级 | §1.2.3、R-1/V-5/B-2、§5 manifest 可选字段与兼容 |
 | ③ `KNOWN_SESSION_EVENT_TYPES` 新增事件，或既有事件携带路径/主机/权限/附件/会话 ID 字段 | 新 `workspace-root` 类事件、新 `data.host`/`data.cwd`/`permission`/`attachmentId`/`parentSession` 字段 | §1.2.4 逐事件归类、重绑定/本地化/闭包规则、EQ-1~EQ-5 |
-| ④ 宿主恢复/投影新增校验 | 新 `isAbsolute`/路径归属/权限/profile/激活检查、加载失败条件 | EQ-3 `agentAvailable`/`current`、验收探针、Gap 与实现 |
+| ④ 宿主恢复/投影新增校验 | 新 `isAbsolute`/路径归属/权限/profile/激活检查、加载失败条件 | EQ-3 `formatStatus`/`hasProjections`/`agentAvailable`/`workingDirectory` 投影、验收探针、Gap 与实现 |
 
 ### 7.4 五步自更新闭环（顺序不可跳过）
 
@@ -819,7 +819,7 @@ workspaces/
 | 编号 | 对应 v2.0 规格 | 当前 `0.4.0` 实现差项（现状） | 违反的等价判据 / 风险 | 下一阶段销账门槛（可验证） |
 |---|---|---|---|---|
 | **G-1** | §1.1 EQ-3、§1.2 L-1~L-4、FR-8（v2.0 本地化）、FR-14 | `LOCALIZE_ENV` 仍绑定 `source.platform !== targetPlatform`（是否本地化的判断仍以跨平台为条件）；同平台跨机器/跨实例导入尚未自动归一化 `auto` 权限预设（`permission/preset` + 伴随 `sandbox/mode` + `approval/policy` 三件套），`workspace-root/change.data.host` 亦未按“跨客户端/重定位”统一剥离 | EQ-3 无缝续写与执行环境等价：同 OS 跨机（Windows 台式机 → Windows 笔记本）目标端仍可能继承源机 `auto`/高权限/远端 host 绑定，导致恢复会话失败或执行语义不等价 | 不再只用平台不等作开关；跨客户端/重定位导入（含同机跨 `DSH_HOME`、跨安装形态、换目录）统一剥离 `data.host` 并把 `auto` 三件套归一化为 `workspace-write`/`ask`；跨平台与同平台跨机两种夹具均通过（用一次性的两个 `DSH_HOME` 验证，同平台 fixture 断言三事件值与投影）；`repair` 同一口径；单测 + 真实宿主 boot/投影回归 |
-| **G-2** | §1.1 EQ-3、§1.2 R-1、FR-8（未分组落点）、§6.1/§6.3 | 无 `workspaceKey` 的未分组会话在导入端尚未重绑定至 `<目标目录>/_ungrouped`；仍保留源 cwd（旧 FR-8 口径） | EQ-3 / EQ-1：跨平台时源 cwd 不满足目标 `isAbsolute` 或不存在，未分组会话打不开/无法续写；若登记为工作区又会失去独立未分组视图 | 导入时对无 `workspaceKey` 会话统一重绑定到 `<目标目录>/_ungrouped`（规范绝对路径、自动创建真实目录、绝不登记 `workspaceRegistry`）；跨平台与同平台导入均可打开并满足 `agentAvailable: true` + 投影 `current`；`workspaceRegistry` 无该目录；再登记其它工作区后会话仍未被吞并；重试幂等且无孤儿工作区条目 |
+| **G-2** | §1.1 EQ-3、§1.2 R-1、FR-8（未分组落点）、§6.1/§6.3 | 无 `workspaceKey` 的未分组会话在导入端尚未重绑定至 `<目标目录>/_ungrouped`；仍保留源 cwd（旧 FR-8 口径） | EQ-3 / EQ-1：跨平台时源 cwd 不满足目标 `isAbsolute` 或不存在，未分组会话打不开/无法续写；若登记为工作区又会失去独立未分组视图 | 导入时对无 `workspaceKey` 会话统一重绑定到 `<目标目录>/_ungrouped`（规范绝对路径、自动创建真实目录、绝不登记 `workspaceRegistry`）；跨平台与同平台导入均可打开并满足 `formatStatus: "current"` + `hasProjections: true` + `agentAvailable: true` + `workingDirectory` 投影为该目录；`workspaceRegistry` 无该目录；再登记其它工作区后会话仍未被吞并；重试幂等且无孤儿工作区条目 |
 | **G-3** | §1.1 EQ-1、§1.2 B-1、FR-2/FR-3/FR-7/FR-8/FR-14、§5.2.1、§6.1 | `manifest.sessions[]` 与导出/导入链路尚未采集和恢复 `pinned` / `archived` 状态（无字段、无写出，也无目标 `storages/workspace.json` 的 `global.pinnedSessionIds`/`archivedSessionIds` 恢复） | EQ-1 视图与组织等价：导入后置顶/归档丢失；或粗暴恢复会覆盖目标其它既有会话状态 | 在 `schemaVersion=2` 不升级下，于 `manifest.sessions[]` 增可选 `pinned?: boolean`、`archived?: boolean`（缺省 `false`）；Web UI 与 CLI 导出均从原生状态/`workspace.json` 采集并写字段；导入只按 manifest 恢复本次导入（含覆盖）会话在目标全局集合的成员关系，不触碰其它会话；旧包缺省 `false` 可导入、新包旧导入器不拒绝；单测/E2E 验证源有 pin/archive、目标预置其它会话不受影响、旧包兼容 |
 | **G-4** | §1.1 EQ-5、§1.2 B-2/B-3、FR-3/FR-13/FR-14、§6.5 | CLI `export` 尚未关联 `<DSH_HOME>/storages/workspace.json`；未默认连带 `side`/`subagent` 谱系与事件引用附件；未支持 `--include-files`（可选携带工作区文件）；核心会话改写层尚待收敛为**单趟重绑定管道**（多趟/分散改写路径的漂移风险） | EQ-5 双入口采集等价：CLI 包导入后缺工作区元数据/组织状态/谱系/附件，无法达到桌面 Web UI 导出包同等的可复现、可续写体验；改写管道不统一会放大 G-1/G-2 与后续宿主适配的漂移 | CLI 默认读取 `workspace.json` 的元数据与 `pinned`/`archived`，默认连带 `side`/`subagent` 谱系与全部被引用附件（B-3），提供可选 `--include-files`；既有 CLI 命令/参数/默认语义/退出码/错误码保持兼容（只增不改义）；同一实现单趟完成 Header/事件/交付物/本地化重绑定且历史 `VERBATIM` 字节保真；CLI 导出的包在桌面端一次性 `DSH_HOME` 导入后复现工作区、置顶/归档、谱系、附件与续写，并与 Web UI 同范围包做语义闭包对比；单测/E2E 回归通过 |
 
@@ -827,41 +827,11 @@ workspaces/
 
 ---
 
-## 附录：历史 ADR 索引与版本演进史（v0.2–v2.0）
+## 附录：ADR 索引指针与版本演进史（v0.2–v2.0）
 
-### 历史 ADR 索引（ADR-0001~ADR-0025）
+### ADR 决策真源
 
-> 详细决策、取舍与后果见 [docs/DECISIONS.md](DECISIONS.md)；此处仅保留索引。ADR-0025 为 v2.0 新增，其余条目的标题/状态/影响范围沿用速查索引（不改写历史原文）。
-
-| 编号 | 主题 | 状态 | 影响范围 |
-|---|---|---|---|
-| ADR-0001 | 平台支持矩阵与迁移方向 | Accepted | 全局 |
-| ADR-0002 | 选择模型：工作区 → 对话树 | Accepted | Client UI |
-| ADR-0003 | 符号链接与权限位策略 | Accepted（权限位由 ADR-0016 扩展） | `core/scan`、`core/workspaces` |
-| ADR-0004 | CLI 入口 | Accepted（形态由 ADR-0009 拍板） | `src/cli` |
-| ADR-0005 | 会话头 cwd 改写 | Accepted（事件由 ADR-0017 扩展） | `core/session-rewrite` |
-| ADR-0006 | 导入冲突与默认值 | Accepted（落点/冲突由 ADR-0013/0014 修订） | 导入流程 |
-| ADR-0007 | 会话日志改写策略（方案 A + C 兜底） | Accepted | `core/session-rewrite`、`host/rebuild` |
-| ADR-0008 | UI→Host 通信方式（`mover` 命令） | Accepted（主通道由 ADR-0011 接管，保留作兜底） | `host/commands`、`client` |
-| ADR-0009 | CLI 入口形态（独立 `dsh-pack-and-go`） | Accepted | `src/cli/index.js` |
-| ADR-0010 | 导入文件选择器：Exact Fetch 上传通道 | **Rejected** | — |
-| ADR-0011 | 操作入口改为 Exact Fetch 路由（`/api/mover/exec`） | Accepted | `host/exec-route`、`client` |
-| ADR-0012 | 预检默认执行 | Accepted（`--no-preflight` 可关，见 SPEC v1.8） | `host/commands`、`core/preflight` |
-| ADR-0013 | 导入模式：强制指定目录 + 跳过/覆盖 | Accepted | 导入流程、`client` |
-| ADR-0014 | 导入行为决策：迁移覆盖 + 边界规则 | Accepted | `core/import-pack`、`host/commands` |
-| ADR-0015 | 导出支持「仅工作区」模式 | Accepted | `host/commands`、`cli`、`client` |
-| ADR-0016 | 全权限位保真（B1 文件 + B2 目录两阶段） | Accepted | `core/workspaces`、`core/zip-*` |
-| ADR-0017 | 跨平台改写 `working-directory/change` cwd | Accepted | `core/session-rewrite` |
-| ADR-0017 补充 | 重定位改写 `deliverables/presented` + `tool.meta.cwd` + `repair` | Accepted | `core/session-rewrite`、`cli` |
-| ADR-0017 补充二 | 导入/`repair` 归一化 `auto` 权限预设 | Accepted（由 ADR-0025 扩展至同平台跨机） | `core/session-rewrite`、`cli` |
-| ADR-0018 | 建立宿主跨版本维护闭环 | Accepted | `scripts/compat/`、`docs/UPSTREAM-COMPAT.md` |
-| ADR-0019 | 导入规划先行（四步判据）与原子提交 | Accepted | `core/plan-import`、`core/apply-import` |
-| ADR-0020 | 导入路径安全与跨平台转换闭环 | Accepted | `core/workspaces`、`core/scan` |
-| ADR-0021 | 长任务异步化、真实进度与取消（取代 T9.2/T9.4 旧决定） | Accepted | `host/task-registry`、`exec-route`、`client` |
-| ADR-0022 | 预览真实性：机器名、真实落点与附件冲突 | Accepted | `host/commands`、`core/manifest`、`client` |
-| ADR-0023 | 实现口径收敛：删除零引用实现、统一工作区标题规则 | Accepted | `core/workspace-title`、`host/register`、`cli` |
-| ADR-0024 | DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储 | Accepted | `package.json`、`core/session-rewrite`、`core/import-pack`、`host/rebuild`、`host/commands`、`cli`、`client` |
-| ADR-0025 | 需求规格 v2.0 重构：目标机原生等价性模型、未分组/置顶归档/CLI 对齐与规格自演进契约 | Accepted | docs/SPEC.md、后续 DESIGN/UPSTREAM-COMPAT/core/cli |
+完整 ADR 速查索引、决策背景、取舍与后果统一维护在 [docs/DECISIONS.md](DECISIONS.md)（避免双份维护漂移）；本版核心架构决策见 `ADR-0025`。
 
 ### 版本演进史（v0.2–v2.0）
 

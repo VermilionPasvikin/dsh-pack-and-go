@@ -7,7 +7,7 @@
 - 宿主兼容基线：DSH `0.3.0-rc.1`（五类契约全部兼容，[检出报告](compat/reports/detect-0.3.0-rc.1.md)、[修复记录](compat/reports/fix-0.3.0-rc.1.md)）；`engines.dsh`: `>=0.2.0 <0.4.0`，`engines.node`: `^24.22.3 || >=26.13.1`。
 - 下一步：云端 `cross-platform` 首轮双宿主矩阵已全绿（run `49310527234`）；用户执行 npm 发布与 `v0.4.0` tag 推送（步骤见 [RELEASE.md](RELEASE.md)）；基于 `SPEC v2.0 §8` 差项推进下一阶段 `DESIGN`/`UPSTREAM-COMPAT`/代码重构；DSH 宿主更新时按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行检出-修复-回归流程。
 - 未决项：origin 缺历史 tag `v0.2.2`（本地有，不影响当前发布）。
-- 最近变更：见 [DEVLOG.md](DEVLOG.md) 187。
+- 最近变更：见 [DEVLOG.md](DEVLOG.md) 188。
 
 ## 活文档地图（Active Docs）
 
