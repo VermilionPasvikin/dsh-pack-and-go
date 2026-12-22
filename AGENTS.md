@@ -5,7 +5,7 @@
 ## 0. 项目定位与硬红线
 
 - **项目**：`dsh-pack-and-go` —— 跨平台 DSH Cordis 插件（Host + Client + 独立 CLI），把 DSH 的「对话 + 工作区」打包为 `.dshpack` 并在任意平台 DSH 间恢复。
-- **生命周期**：**功能冻结 · 持续维护阶段**。默认不新增功能；维护工作聚焦于 DSH 宿主升级适配、缺陷与安全修复、跨平台稳定性及文档同步。
+- **生命周期**：**外围特性冻结 · 上下文等价随宿主受控演进**（[docs/SPEC.md](docs/SPEC.md) v2.0 双轨生命周期定位，ADR-0025）。外围特性冻结、默认不新增功能；维护工作聚焦于 DSH 宿主升级适配（轨道 α 实现契约适配）与上下文结构/等价性演进（轨道 β，经 SPEC §7.4 五步文档自更新闭环受控推进），以及缺陷与安全修复、跨平台稳定性及文档同步。
 - **三大维护期兼容契约**（无 ADR 禁止破坏）：
   1. **包格式兼容**：`SCHEMA_VERSION = 2` 向后兼容，历史版本（0.2.x / 0.3.x）导出的 `.dshpack` 必须始终可被新版导入；
   2. **接口兼容**：CLI 既有命令与选项、`/api/mover/exec` 既有 `action`、错误码 `E_*` 只增不删不改义；
@@ -26,7 +26,7 @@
 
 | 触发场景 | 必读文档 | 标准动作流 |
 |---|---|---|
-| **A. DSH 宿主升级巡检 / 升级后异常** | [docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) | 跑 D0–D5 检出 → 写 `docs/compat/reports/detect-<ver>.md` → 如破坏按 §5 决策树适配 → 跑 R1–R6 回归 → `freeze-baseline` 升级基线并完成 §2 联动同步 |
+| **A. DSH 宿主升级巡检 / 升级后异常** | [docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) | 跑 D0–D6（含三道完备性防线：`audit-context` 静态上下文载体差集 + `audit-runtime-home` 源绑定金丝雀残留与 `DSH_HOME` 落盘文件差集）→ 写 `docs/compat/reports/detect-<ver>.md` → 按轨道 α（实现契约适配，不改 SPEC）或轨道 β（ADR → SPEC v2.x 自更新 → 下游联动）处理 → R1–R6 回归 → `freeze-baseline` 升级基线并完成 §2 联动同步 |
 | **B. Bug / 边界缺陷修复** | [docs/DESIGN.md](docs/DESIGN.md) 对应节 + [docs/TEST-CASES.md](docs/TEST-CASES.md) | 在一次性 `DSH_HOME` 最小复现 → **先补失败自动化测试** → 最小代码修复（不顺手重构）→ 全量回归 → 视需补录用例 |
 | **C. 版本发布与渠道同步** | [docs/RELEASE.md](docs/RELEASE.md) | 跑 `npm run check` + 全量测试 + `npm pack --dry-run` → push 等 `.github/workflows/cross-platform.yml` 三平台与 `host-boot` 全绿 → 用户执行 `npm publish` 与 tag 推送 |
 | **D. 破例改需求 / 兼容策略取舍** | [docs/DECISIONS.md](docs/DECISIONS.md) + [docs/SPEC.md](docs/SPEC.md) | 先与用户确认 → 在 `DECISIONS.md` 追加 ADR 并更新顶部速查索引 → 升版 `SPEC.md` → 再实现 |
@@ -43,6 +43,7 @@
 | **发布插件新版本** | ① [package.json](package.json) `version` ② [docs/RELEASE.md](docs/RELEASE.md) ③ [README.md](README.md) 版本号 ④ [docs/INDEX.md](docs/INDEX.md) 当前状态 |
 | **增删源码或测试文件** | ① 运行 `npm run check` 确认新文件被自动语法检查覆盖 ② 运行 `npm pack --dry-run` 确认 [package.json](package.json) `files` 白名单无遗漏或误打 |
 | **新增/变更 DSH 服务或存储格式依赖** | ① [docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) §2 ② [scripts/compat/config.mjs](scripts/compat/config.mjs) `WATCH_PACKAGES` ③ [docs/DESIGN.md](docs/DESIGN.md) §4 ④ 重新 `freeze-baseline` |
+| **宿主新增/变更上下文载体（触发 SPEC §7.3 信号或任一完备性防线报新载体）** | ① 证据固化：`audit-context` JSON、`runtime-audit.json`、`probe-host` 输出 ② 逐项归类五类策略（新边界先向维护者确认）③ [docs/DECISIONS.md](docs/DECISIONS.md) 追加 ADR 及顶部索引 ④ [docs/SPEC.md](docs/SPEC.md) §1.2 / FR / NFR / §6 / §8 更新并升版 `v2.x` 至 `audit-context` 差集归零 ⑤ 下游同步：[docs/DESIGN.md](docs/DESIGN.md)、`src/`、[docs/TEST-CASES.md](docs/TEST-CASES.md)、[scripts/ci/cross-pack-fixture.mjs](scripts/ci/cross-pack-fixture.mjs)、[docs/UPSTREAM-COMPAT.md](docs/UPSTREAM-COMPAT.md) §2 ⑥ 更新 `detect-<ver>.md` 并重新 `freeze-baseline`（详见 `UPSTREAM-COMPAT.md` §5.2/§5.4；未完成前不得先改实现试探性适配） |
 
 ## 3. 仓库地图与文档导航
 
@@ -55,11 +56,11 @@
 ├─ locale/ & icon.svg & screenshots.json # 国际化文案与市场展示元数据
 ├─ .github/workflows/
 │  ├─ cross-platform.yml             # 发布闸门：三平台（含 Node 26）+ 双平台真实宿主交叉导入 boot
-│  └─ upstream-watch.yml             # 上游 DSH 契约定时/手动巡检
+│  └─ upstream-watch.yml             # 上游 DSH 契约定时/手动巡检（check-upstream + audit-context 双检查）
 ├─ scripts/
-│  ├─ check.mjs                      # 零依赖语法检查与文档/CI 防漂移门禁（npm run check）
+│  ├─ check.mjs                      # 零依赖语法检查、文档/CI 防漂移与 SPEC §1.2 上下文总表门禁（npm run check）
 │  ├─ ci/                            # 跨平台 .tgz 交付态、迁移夹具与真实宿主 boot 驱动
-│  └─ compat/                        # 宿主跨版本工具链（probe-host / check-upstream / freeze-baseline）
+│  └─ compat/                        # 宿主跨版本工具链（probe-host / check-upstream / audit-context / audit-runtime-home / freeze-baseline）
 ├─ src/
 │  ├─ core/                          # 纯 Node 核心（zip、zstd 帧、路径净化、规划、原子提交）
 │  ├─ host/                          # Cordis Host 服务（catalog、commands、exec-route、task-registry）
@@ -71,7 +72,7 @@
 │  └─ compat/                        # 跨版本维护脚本测试
 └─ docs/
    ├─ INDEX.md                       # 唯一原地更新的状态面板与文档地图
-   ├─ UPSTREAM-COMPAT.md             # DSH 宿主升级检出-修复-回归手册
+   ├─ UPSTREAM-COMPAT.md             # DSH 宿主升级检出-修复-回归手册（D0–D6 · 三道完备性防线 · 双轨自更新闭环 · R1–R6）
    ├─ RELEASE.md                     # 发布与回滚手册（npm / dsh-market）
    ├─ SPEC.md                        # 需求规格与 .dshpack v2 契约（已冻结）
    ├─ DESIGN.md                      # 现行技术设计与导入/导出行为决策树
@@ -106,6 +107,8 @@
 | 全量单测 + E2E + 兼容测试 | `node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"` | **Node 24 下 glob 必须加引号**；受限沙箱（禁子进程 spawn）加 `--experimental-test-isolation=none` |
 | 联网验证上游兼容脚本 | `DSH_COMPAT_NETWORK=1 node --test --experimental-test-isolation=none "tests/compat/**/*.test.mjs"` | 需网络可达 `registry.npmjs.org` |
 | 宿主版本探测 / 上游检出 / 冻结基线 | `node scripts/compat/probe-host.mjs`<br>`node scripts/compat/check-upstream.mjs --target auto`<br>`node scripts/compat/freeze-baseline.mjs --version <ver>` | 退出码：`check-upstream` `0=无变化 / 1=检出变化 / 2=错误`；`probe-host` / `freeze-baseline` `0=成功 / 2=错误` |
+| 静态上下文完备性差集（防线 ①） | `node scripts/compat/audit-context.mjs --spec-only`<br>`node scripts/compat/audit-context.mjs --target <ver>` | 退出码：`0=差集为空 / 1=检出未归类或漂移上下文载体（触发轨道 β）/ 2=错误`；`--spec-only` 纯离线校验 `SPEC.md` §1.2 三张表（`npm run check` 第 6 步自动调用）；在线模式最后一行输出紧凑 JSON 报告 |
+| 源绑定金丝雀残留 + `DSH_HOME` 落盘文件差集（防线 ②/③） | `node scripts/compat/audit-runtime-home.mjs --home <带 .dsh-e2e-marker 的临时 DSH_HOME> --canary <prefix> [--canary-host <host>] [--expect-verbatim-canary] [--same-platform] [--ignore-rel a,b] [--allow-open-gaps G-1,...]` | 退出码：`0=通过 / 1=检出源残留或未归类落盘文件 / 2=参数、安全门禁（缺标记/指向真实 ~/.dsh）或执行错误`；`run-host-boot.mjs` 自动调用并写 `<log-dir>/runtime-audit.json`；`--allow-open-gaps` 仅接受 `G-1,G-2,G-3,G-4` 且豁免记入 `exemptedGaps`（不静默忽略） |
 | CLI 一次性往返与会话修复预演 | `node src/cli/index.js export\|import\|repair --home <临时HOME> ...` | `repair` 支持 `--dry-run` 与 `--session <id>` |
 | 发布包清单预检 | `npm pack --dry-run` | 核对 `files` 白名单与包体积，不残留 `.tgz` |
 

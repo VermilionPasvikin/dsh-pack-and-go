@@ -132,10 +132,12 @@ tests/
    └─ 绿字：「已导出 N 个对话[，含 M 个工作区（K 个文件）]到 <路径>（B 字节）[；预检 R 项]」
 ```
 
-## 4. 关键接口（已用 `cordis_inspect_query` 核实，2026-11-10，DSH 0.2.2-rc.1；2026-11-23 在 DSH 0.2.2-rc.5 上复验通过；2026-12-14 在 DSH 0.3.0-rc.1 上复验通过，见 `docs/compat/reports/detect-0.3.0-rc.1.md` 与 `fix-0.3.0-rc.1.md`）
+## 4. 关键接口（已用 `cordis_inspect_query` 核实，2026-11-10，DSH 0.2.2-rc.1；2026-11-23 在 DSH 0.2.2-rc.5 上复验通过；2026-12-14 在 DSH 0.3.0-rc.1 上复验通过，见 `docs/compat/reports/detect-0.3.0-rc.1.md` 与 `fix-0.3.0-rc.1.md`；2026-12-22 在 DSH 0.3.0-rc.4 上复验通过，见 `docs/compat/reports/detect-0.3.0-rc.4.md`）
 
 > 来源：当前 Host 的 `Service.listService`（host）。实现时仍须在目标 Host 上以运行时
 > `ctx.get()` 校验；不同 DSH 版本可能有差异，不使用未在本文列出的方法。
+>
+> 本节接口记录与 `WATCH_PACKAGES` 契约包（[UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) §2，17 个契约包，含 0.3.0 新增的 `@deepseek-ai/dsh-session`、`@deepseek-ai/dsh-working-directory`、`@deepseek-ai/dsh-session-persistence-sqlite` 三个契约源包）一一关联；上下文载体的权威归类见 [SPEC.md](SPEC.md) §1.2。`DESIGN.md` 的全面重构留待下一阶段，本阶段仅补充复验指针与关联说明。
 
 ### sessionPersistence（会话持久化）
 

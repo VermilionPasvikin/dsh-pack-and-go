@@ -246,3 +246,30 @@
 - `git diff --check` 通过；未改 `src/`、`package.json` 版本/engines、`docs/SPEC.md` 语义契约与 `docs/archive/`。工作区既有未跟踪的 `docs/compat/reports/detect-0.3.0-rc.4.md` 本提交不收编（留待 Commit 3）。
 
 **状态**：三道防线脚本、17 包监控与 CI/门禁接入完成；尚未跑真实宿主 `run-host-boot` 的防线 ②/③ 动态实测（Commit 3 执行并收编到 `detect-0.3.0-rc.4.md`）。
+
+---
+
+## 190 · 重构 UPSTREAM-COMPAT 手册：植入三道完备性防线与双轨文档自更新闭环，并同步入口路由
+
+**背景**：DEVLOG 188 落到 SPEC v2.0 的 §7 只定义了 What（完备性约束原则、四类触发信号、五步闭环与人机职责），How 仍散落在旧的 UPSTREAM-COMPAT 手册中且缺少三道防线的操作说明；AGENTS.md 的场景 A 路由与联动矩阵、DESIGN.md §4 的复验指针也需随 17 契约包与新防线同步。本条为 Commit 2（纯文档重构，不改 `src/`、`SPEC.md` 语义、`package.json` 与 `docs/archive/`）。
+
+**变更**
+- **`docs/UPSTREAM-COMPAT.md` 整体重写（8 章 + 附录 A）**，完整承接 SPEC v2.0 §7 的操作指南（How）：
+  - §1 定位、人机职责边界（维护者只把关 EQ-1~EQ-5 与显式边界，不要求读 DSH 源码；上下文完备性由三道自动化防线兜底）、轨道 α（实现契约适配，不改 SPEC）与轨道 β（上下文结构/等价性演进，触发五步文档自更新闭环）、术语与红线；
+  - §2 宿主契约依赖面 A–E 五类表 + 17 个 `WATCH_PACKAGES` 全对照：新增 `@deepseek-ai/dsh-session`（`KNOWN_SESSION_EVENT_TYPES` / `SessionHeader` / `validateSessionHeader` / `SESSION_FORMAT_VERSION`）、`@deepseek-ai/dsh-working-directory`（`workspace-root/change` / `working-directory/change` 投影与 `workingDirectoryHost`）、`@deepseek-ai/dsh-session-persistence-sqlite`（SQLite `snapshot()` 无 `location.path` 形态与 `sessions/.segments/*.json` 路由），并对 `SPEC.md` §1.2 总表建立显式引用（V-5 / §1.2.3 / §1.2.4 / §1.2.2 / §1.2.5 / E-3）；
+  - §3 工具链清单（`probe-host` / `check-upstream` / `audit-context` / `audit-runtime-home` / `freeze-baseline` / `cross-pack-fixture` / `run-host-boot`）与退出码 `0/1/2` 契约；三道完备性防线的执行方式、JSON 字段解读、失败分流、`specOnlyExcluded` 诚实性设计、`--allow-open-gaps` 过渡期纪律；
+  - §4 标准化检出流程 D0→D6：D0 探测、D1 17 包签名 diff（含 `missing-in-baseline` 不短路说明）、D2 防线 ① 静态差集、D3 差异源码对照与 SPEC §7.3 四类宿主信号定级、D4 标准化 `cross-pack-fixture` + `run-host-boot`（含 `runtime-audit.json` 断言、金丝雀源路径 `ws-canary-source/跨平台 项目`、`<名字>-web` profile 命名陷阱、手动探针环境变量清单，移除过时版本/硬编码路径）、D5 CDP 冒烟、D6 检出报告；
+  - §5 双轨适配与全库文档自更新闭环：ASCII + Mermaid 决策树（无破坏直接升基线 / 轨道 α / 轨道 β）、轨道 β 五步（证据固化 → 五类策略归类，新边界先向维护者确认 → `DECISIONS.md` 追加 ADR → `SPEC.md` §1.2/FR/NFR/§6/§8 更新并升版至 `audit-context` 差集归零 → 下游 `DESIGN.md`/`src/`/`TEST-CASES.md`/`cross-pack-fixture.mjs`/`UPSTREAM-COMPAT.md` §2 同步；禁止跳步试探性改代码）、源码对照方法与分类修复指引、**《全库活文档自更新影响矩阵》**（`DECISIONS.md` / `SPEC.md` / `DESIGN.md` / `TEST-CASES.md` / `UPSTREAM-COMPAT.md` / `RELEASE.md` / `README.md` / `INDEX.md` / `AGENTS.md` / `DEVLOG.md` 十行的触发条件、同步动作与校验门禁）；
+  - §6 回归测试与基线冻结 R1→R6（R1 `npm run check` + 全量离线测试；R2 联网 compat + `audit-context` 差集归零；R3 CLI E2E；R4 `cross-pack-fixture` + `run-host-boot` 含防线 ②/③ `runtime-audit.json`；R5 CDP UI 冒烟；R6 `freeze-baseline` + 基线联动同步 + DEVLOG/commit；附 PowerShell 5.1 反 `&&`/`||` 与 glob 加引号提示）；
+  - §7 升级版维护记录模板：`detect-<ver>.md` 与 `fix-<ver>.md` 均强制包含「三道完备性防线实测摘要（防线 ①/②/③）」与「轨道判定 & 文档自更新核对表」；
+  - §8 已知边界与风险：`app.asar`、prerelease（`compareSemver` 语义）、abbreviated metadata、依赖图遍历参数与实测规模、npm 未发布的实验性 `BOUNDARY_EXCLUDE` 域、真实落盘文件以实测为准、沙箱限制、CI 集成（新版 `upstream-watch.yml` 双检查与退出码分流提示；`cross-platform.yml` 双平台 host-boot 自动防线 ②/③）、过渡期 `--allow-open-gaps` 约束；附录 A 历史报告指针（`detect-0.2.2-rc.5.md`、`detect-0.3.0-rc.1.md`、`fix-0.3.0-rc.1.md`）。
+- **`AGENTS.md`**：§0 生命周期对齐 SPEC v2.0 双轨定位「**外围特性冻结 · 上下文等价随宿主受控演进**」（ADR-0025）；§1 场景 A 动作流改为「D0–D6（含三道完备性防线）→ 写 `detect-<ver>.md` → 轨道 α（实现契约适配）/ 轨道 β（ADR → SPEC v2.x 自更新 → 下游联动）→ R1–R6 回归 → `freeze-baseline` 并完成 §2 联动同步」；§2 联动矩阵新增「**宿主新增/变更上下文载体（触发 SPEC §7.3 信号或任一完备性防线报新载体）**」一行（证据固化 → 五类策略归类 → ADR → SPEC 升版至差集归零 → 下游同步 → 报告与重新冻结基线）；§3 仓库地图三处描述与 §5 标准验证命令表补充 `audit-context.mjs --spec-only/--target` 与 `audit-runtime-home.mjs` 两行（含退出码与 `--allow-open-gaps` 说明）。
+- **`docs/DESIGN.md`**：仅 §4 标题核实记录处追加「2026-12-22 在 DSH 0.3.0-rc.4 上复验通过，见 `docs/compat/reports/detect-0.3.0-rc.4.md`」，并在节首来源说明块补充与 `UPSTREAM-COMPAT.md` §2（17 契约包，含 0.3.0 新增三包）及 `SPEC.md` §1.2 的关联说明；其余章节未动（全面重构留待下一阶段）。
+- 未改 `src/`、`package.json` 版本号与 `engines`、`docs/SPEC.md` 语义契约、`docs/archive/`；工作区既有未跟踪的 `docs/compat/reports/detect-0.3.0-rc.4.md` 留待 Commit 3 收编；未改 README/RELEASE/INDEX/CI 的基线指针（留 Commit 3 统一联动）。
+
+**验证**
+- `node scripts/check.mjs`：`[check] OK: 88 个 JS/MJS 语法通过 | 版本 0.4.0 | SPEC v2.0 (14域/9头/65事件) | DSH 基线 0.3.0-rc.1 | 89 个文档链接有效`（exit 0；重写过程中首次检查报 2 个死链已修复）。
+- `git diff --check`：exit 0。
+- 文档重构前后 `audit-context --spec-only`（exit 0）/ `--target 0.3.0-rc.4`（exit 0，实测摘要见 DEVLOG 189）结论未变化；本次未改脚本。
+
+**状态**：UPSTREAM-COMPAT How 手册重构与入口路由同步完成；接下来 Commit 3 冻结 17 包 `0.3.0-rc.4` 基线、真实宿主实跑防线 ②/③、收编 `detect-0.3.0-rc.4.md` 并完成全库指针联动。
