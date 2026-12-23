@@ -1,173 +1,318 @@
-# 黑盒验收用例（v1.10，2026-12-14）
+# 黑盒验收用例与跨平台验证矩阵（v2.1）
 
-> 目的：按 **导入/导出行为决策树**（`DESIGN.md` §3.1/§3.2）逐路径覆盖，供任意平台复用。
-> 执行方式定义：**单测** = `node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"`；**CDP** = `tests/e2e/cdp/` 脚本（无头 Chrome）；**集成** = 一次性 `DSH_HOME` 真实导入/导出；**用户人工确认** = 仅纯视觉判断（主题/语言观感）。
-> 平台策略：用例默认全平台；平台相关项在「平台」列标注并给分化版本（§3）。Windows 符号链接需开发者模式/管理员，缺失时自动 skip。
+> 状态：**现行验收规范 v2.1**（2026-12-23）。对齐 [SPEC.md](SPEC.md) v2.1（FR-1~FR-16、NFR-1~NFR-6.6、§6 验收标准、§8 Gap Matrix）、[DESIGN.md](DESIGN.md) §0–§9 与 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md)。本文件是 Phase 3 销账 `G-1~G-6` 的 TDD 派工蓝图：`⏳ 待修订` 与 `🆕 待新增` 表示 `0.4.0` 尚未满足 `v2.1` 判据，**不得**标为 `✅ 已就绪`。
+>
+> **隔离红线**：全部 E2E、Compat、Host-Boot、CDP 用例只在一次性 `DSH_HOME` 中运行（Windows `%TEMP%\dsh-pack-and-go-e2e-<随机>`，POSIX `/tmp/dsh-pack-and-go-e2e-<随机>`，目录内写入 `.dsh-e2e-marker`）；绝不读写真实 `~/.dsh` 的会话、存储、附件、档案与凭据。失败时保留临时现场供复查，不清理不确定路径。
 
-## 1. 导出用例（决策树 §3.2）
+## 0. 用例契约、零歧义判据准则与执行层级定义
 
-| ID | 背景 | 动作 | 预期结果 | 执行方式 | 平台 | 验收结果 |
-|---|---|---|---|---|---|---|
-| E-01 | 对话+工作区默认模式 | 选 1 对话 + 勾「将工作区一并导出」→ 导出 | 包内含 sessions/ 与 workspaces/ 条目；结果含路径/大小 | 单测 + CDP | 全平台 | ✅ `export-pack`/`commands` 测试 |
-| E-02 | 仅工作区（含文件） | 切「仅工作区」→ 选工作区 → 导出 | 包内 `workspaces/<key>/files/...` 含文件内容；结果「N 个文件」 | 单测 + CDP | 全平台 | ✅ `commands`「仅导出工作区（含文件）」 |
-| E-03 | 仅工作区（空文件夹） | 选空目录工作区 → 导出 | `fileCount: 0`、仅目录骨架；导入后目录存在 | 单测 | 全平台 | ✅ `commands`「空目录」用例 |
-| E-04 | 目标解析 | 分别填目录、完整文件名、已存在文件名 | 目录→自动命名；同名自动加序号；文件原样 | 单测 | 全平台 | ✅ `resolveExportTarget` 测试 |
-| E-05 | 目标目录不存在 | 目标填 `Z:\nope\x.dshpack`（macOS：`<不存在目录>/x.dshpack`） | 红字「目标目录不存在」，无产物 | 单测 + CDP | 全平台 | ✅ `commands` 测试；2026-11-12 macOS CDP：红字「导出失败：目标目录不存在：/tmp/.../no-such-parent/sub」，无产物 |
-| E-06 | 输入校验 | 不选内容 / 目标为空 点导出 | 按钮禁用 / 红字提示 | CDP + 单测 | 全平台 | ✅ CDP 截图（36/37） |
-| E-07 | fork 链 | 导出含子代理会话 / `--no-fork` | 默认连带祖先+后代；关闭时仅所选 | 单测 | 全平台 | ✅ `commands` fork 链用例 |
-| E-08 | 排除规则 | 默认 / 全量 / 额外排除 `.cache` | 默认排除 `node_modules` 等；全量不排除；额外排除生效 | 单测 | 全平台 | ✅ `scan`/`plan-export` 测试 |
-| E-09 | 预检默认执行（ADR-0012） | 直接导出（不传 preflight） | 结果含「预检 N 项」 | 单测 + CDP | 全平台 | ✅ CDP「预检 0 项」（DEVLOG 127） |
-| E-10 | 附件 | 导出带附件会话 / 附件缺失 | 包内 `attachments/`；缺失仅 warning 不阻断 | 单测 + 集成 | 全平台 | ✅ 附件 E2E（TEST-PLAN 第二轮） |
-| E-11 | 符号链接 | 工作区含文件链接 / 目录链接 / 损坏链接 | 文件链接解引用；目录/损坏跳过并统计 | 单测 | 条件（Windows 需链接权限） | ✅ 逻辑通过；Windows 无权限时 skip；POSIX 已实测（Linux/macOS 2026-11-12，见 §3 P-04） |
-| E-12 | 压缩 | 默认压缩 / CLI `--no-compress` | 不压缩包明显更大、可读 | 单测 | 全平台 | ✅ `export-pack` 测试 |
-| E-13 | Windows 非法名 | 预检含 `?*:` 文件名 | 预检列出风险（导入时重命名） | 单测 | Windows | ✅ `preflight`/cross-platform 测试 |
-| E-14 | 失败清理 | 连续导出两次 / 中断 | 无 `write after end`、无半截包 | E2E | 全平台 | ✅ `export-pack` sink 修复（DEVLOG 049） |
-| E-15 | 结果文本 | 任意导出 | 含路径、字节、文件数、预检、解引用统计 | CDP | 全平台 | ✅ CDP 截图 |
-| E-16 | 导出扫描失败可见（v1.8） | 工作区不可读（默认 / `--strict`） | 默认跳过并记入 `skippedWorkspaces` 显式列出；`--strict` 中止导出 | 单测 + CLI | 全平台 | ✅ `commands` 测试 + CLI 手测（DEVLOG 157） |
-| E-17 | 符号链接越界跳过（v1.8） | 工作区含指向工作区外的符号链接 | 不打包越界目标，记 `symlink-outside` 并报告 | 单测 | 条件（Windows 需链接权限） | ✅ `scan` 测试（DEVLOG 158） |
-| E-18 | 来源机器名（v1.9，ADR-0022） | 默认导出 / 传 `--no-machine-name` | 默认写入 `manifest.source.machineName`；关闭时省略，旧包预览显示「未知」 | 单测 + CLI | 全平台 | ✅ `commands` 测试（DEVLOG 163） |
-| E-19 | 导出进度与取消（v1.9，ADR-0021） | 通过 `task.start` 发起导出并 `task.poll` / `task.cancel` | 按阶段递进返回进度帧；取消抛 `E_TASK_CANCELLED` 且清理暂存，可直接重试 | 单测 | 全平台 | ✅ `task-registry`/`exec-route`/`commands` 测试（DEVLOG 161） |
-| E-20 | SQLite 会话导出边界（v1.10，ADR-0024） | 导出全 SQLite / 混选 SQLite+JSONL / `--strict` | 全 SQLite 报错提示仅支持 JSONL；混选默认导出 JSONL 并提示「已跳过 N 个非 JSONL（SQLite）存储的对话」；`--strict` 中止；`listCatalog` 返回 `nonExportableIds` | 单测 + CLI | 全平台 | ✅ `commands`/`cli` 测试（DEVLOG 181） |
-| E-21 | origin 谱系 fork 链（v1.10，ADR-0024） | 导出含 `side`/`subagent`/`rewind` 的会话 | `side` 随父自动导出；`subagent` 连带；`rewind` 旧父默认不自动连带（显式勾选仍导出）；`--no-fork` 全部关闭 | 单测 | 全平台 | ✅ `commands` 测试（DEVLOG 181） |
-| E-22 | 不可导出会话的客户端置灰（v1.10，ADR-0024） | list 返回 `nonExportableIds`，渲染导出树并全选/点击 | SQLite 会话行禁用并标注「（SQLite 存储，暂不支持导出）」；组全选跳过不可导出项；导入冲突显示「不可覆盖（SQLite 存储）」 | 单测 + CDP | 全平台 | ✅ `client-render` 测试（DEVLOG 181） |
+### 0.1 零歧义可证伪判据准则
 
-## 2. 导入用例（决策树 §3.1）
+1. **统一八列**：§1、§2、§3、§4 的用例表一律使用 `ID / 规格锚点 / 前置条件（Given） / 触发动作（When） / 可证伪预期判据（Then） / 执行层级 / 目标平台 / 现行状态与测试载体（0.4.0）`。每行是一个可独立执行的原子用例。
+2. **正向精确断言**：Then 只写可直接映射为 `assert.*` 的可观察量——返回值、`MoverError.code`、事件/JSON 字段、ZIP 条目、磁盘文件与 `stat.mode` 掩码、`modes.*` 整数计数、`conversions[]` 条目、逐字 UI 文案。禁止单独使用「正常处理」「正确恢复」「符合预期」「合理提示」「基本一致」「权限保留」「不报错」「适当跳过」等无量化判据词；只有附带具体字段、数值、路径或精确文案时才可引用这些词的反面。
+3. **负向无副作用边界（Negative Invariant）**：凡拒绝、跳过、局部合并、只读备份、未分组、`VERBATIM` 的用例，Then 必须显式写出「绝不能发生什么」——例如写盘前拒绝时目标 `sessions/`、`storages/workspace.json`、`attachments/v1`、`dsh-pack-and-go-backup` 零新增或修改；目标无关会话 `s_keep_*`、被跳过会话 `s_skip_*` 在 `pinnedSessionIds` / `archivedSessionIds` 的成员关系逐项不变；`workspaceRegistry` 与 `storages/workspace.json` 不含 `_ungrouped` 条目；`VERBATIM` 事件行逐字节不变。
+4. **变量记号约定**：`<DSH_HOME>` 指一次性隔离 home；`<targetRoot>` 指导入目标目录；`<sessionRoot>` 指目标会话根；`W` 指本次 `action ∈ {'import','overwrite'}` 的实际写入会话集合；`M` 指所选会话关联的已登记工作区数；`N` 指所选会话数。比较路径时使用 `path.resolve` 后的值。
+5. **证据**：每个自动化用例的真实退出码与关键观测写入运行日志；只有实际执行且断言全过才可把对应行视为转绿。
 
-| ID | 背景 | 动作 | 预期结果 | 执行方式 | 平台 | 验收结果 |
-|---|---|---|---|---|---|---|
-| I-01 | 输入校验 | 空包路径 / 空目标 / 不存在包 / 非 zip / manifest 非法 | 各自红字，不启动导入 | 单测 | 全平台 | ✅ `commands`/`import-pack` 测试 |
-| I-02 | 已移除能力 | 传 `sessionPolicy: new-id` | 红字「另存为新对话已移除」 | 单测 | 全平台 | ✅ `commands` 测试 |
-| I-03 | 目标不存在 | 导入到新目录 | 自动创建目录并写入 | 单测 + CDP | 全平台 | ✅ 回归（DEVLOG 119） |
-| I-04 | 目标=现有工作区路径 | 目标指向已登记工作区父目录 | 复用工作区、原地覆盖（不迁移） | 单测 + CDP | 全平台 | ✅ `plan-import` + CDP 回归 |
-| I-05 | 工作区落点 | 新目录 / 已存在登记目录 / 标题重名 | 新建 / 复用 / 加「（导入 N）」 | 单测 + CDP | 全平台 | ✅ `register` 测试（TEST-PLAN E4） |
-| I-06 | 空目录复用（D3） | 目标下同名目录存在且为空、未登记 | 直接复用（不加序号） | 单测 | 全平台 | ✅ `plan-import`/`commands` 用例 |
-| I-07 | 非空未登记目录 | 目标下同名目录存在且有内容、未登记 | 新建 `标题 (1)`，不覆盖用户目录 | 单测 | 全平台 | ✅ `commands` 测试 |
-| I-08 | 空工作区登记（E） | 包内工作区无会话 | 登记工作区 + 还原文件；结果标「暂无对话」 | 单测 | 全平台 | ✅ `commands`「空目录」用例 |
-| I-09 | 文件还原/覆盖统计 | 目标已有同名文件 | 覆盖写；结果「覆盖 N 个文件」 | 单测 | 全平台 | ✅ `workspaces` 测试 |
-| I-10 | 会话跳过/覆盖 | 同 id 存在，选跳过 / 覆盖（同 cwd） | 跳过不写 / 原地覆盖恢复 | 单测 + CDP | 全平台 | ✅ `commands`/CDP 覆盖回归 |
-| I-11 | 迁移覆盖 | 同 id 存在，覆盖且目标 cwd 不同 | 旧目录备份移除、写目标；结果「迁移覆盖：<工作区>/<会话>（原→新）」 | 单测 + CDP | 全平台 | ✅ `commands` + CDP（DEVLOG 119） |
-| I-12 | 覆盖但 cwd 未知 | 现有会话无 cwd 信息 | 拒绝覆盖并红字提示 | 单测 | 全平台 | ✅ `commands` 测试 |
-| I-13 | 纯对话包 | 会话无 workspaceKey | 保留源 cwd；结果「未归组」提示 | 单测 | 全平台 | ✅ `commands` 测试 |
-| I-14 | fork 链父子 | 父会话被跳过 | 子会话强制跳过；结果提示 | 单测 | 全平台 | ✅ `plan-import` 测试 |
-| I-15 | 附件跟随 | 会话被跳过 | 其引用的附件不恢复 | 单测 | 全平台 | ✅ `commands` 测试 |
-| I-16 | 附件恢复 | 正常附件 / 同名已存在 / EPERM / 缺失 | 恢复；覆盖；warning 不阻断 | 单测 + 集成 | 全平台 | ✅ 附件 E2E |
-| I-17 | 归组 | 导入后会话 attach / 迁移时 detach 旧归属 | 左侧归入新工作区 | 单测 + 集成 | 全平台 | ✅ 启动修复日志（DEVLOG 123/125） |
-| I-18 | 双记账修复 | 同一会话被两个工作区记账 | 启动时只保留 cwd 匹配者，其余 detach | 集成 | 全平台 | ✅ 启动日志 `grouping detached`（DEVLOG 125） |
-| I-19 | 结果提示 | 迁移/覆盖文件/未归组/旧格式/重启 | 文本逐项提示（含「已打开需重启」） | 单测 + CDP | 全平台 | ✅ CDP 结果文本 |
-| I-20 | 旧格式包（<4） | 导入 sessionFormat<4 的包 | 直接写 v3 会话文件；结果提示「旧格式，打开时自动迁移」 | 单测 | 全平台 | ✅ `import-pack`「旧格式包（sessionFormat 3）」 |
-| I-21 | 包版本过新 | schemaVersion > 2 | 红字「请升级插件」 | 单测 | 全平台 | ✅ `manifest-io` 测试 |
-| I-22 | 导入后激活/广播 | 导入后左侧即时出现 | resolveAgent + attach + 广播 | 集成 | 全平台 | ✅（DEVLOG 90/109） |
-| I-23 | 预览冲突明细 | 预览含冲突包 | 按类型列出「对话「X」：覆盖将迁移 / 原地恢复」 | CDP | 全平台 | ✅ CDP（DEVLOG 119） |
-| I-24 | 交付文件路径 | 跨平台/换目录导入含 `deliverables/presented` 的会话 | 文件路径改写为工作区相对 POSIX 路径；`meta.cwd` 映射到目标 cwd；按钮可打开 | 单测 + 集成 | 全平台 | ✅ 单测/导入集成（DEVLOG 145） |
-| I-25 | 权限预设状态 | 跨平台导入含 `permission/preset=auto` 的会话 | auto → workspace-write、danger-full-access → workspace-write、never → ask；目标 profile 可恢复会话 | 单测 + 集成 | 全平台 | ✅ 单测/导入集成（DEVLOG 146） |
-| R-01 | repair 已导入会话 | 对含失效绝对路径的会话执行 `repair` | 按最长后缀恢复相对路径、meta.cwd 置为会话 cwd，写前备份 | 单测 + CLI | 全平台 | ✅ 单测 + zmediakit-repair（DEVLOG 145） |
-| R-02 | repair 权限预设 | 对含 `auto` 预设的会话执行 `repair` | auto/danger-full-access 归一化为 workspace-write；会话可恢复 | 单测 + CLI | 全平台 | ✅ CLI repair + debug 重启验证（DEVLOG 146） |
-| I-26 | 只读中央目录与 4 GiB 上限（v1.8） | 预览大包 / 解压总量超 4 GiB 的包 | `listZip` 不触发 deflate 解压且返回真实压缩/解压大小；超限报 `E_PACK_TOO_LARGE` | 单测 | 全平台 | ✅ `zip-reader` 测试（DEVLOG 153） |
-| I-27 | 四步判据与同包同名顺延（v1.8，ADR-0019） | 包内含两个同名工作区，或目标已有已登记/空/非空目录 | 按已登记复用、本次已分配 ` (n)`、空目录复用、非空 ` (n)` 落点，不静默合并 | 单测 | 全平台 | ✅ `plan-import` 测试（DEVLOG 154） |
-| I-28 | 路径逐段净化、大小写冲突与长路径（v1.8，ADR-0020） | 包内含非法目录段、`CON`、同目录 `A/a` 或 Windows >240 字符路径 | 逐段净化、大小写冲突追加 ` (n)`、超长路径跳过并记 `path-too-long`，全部写入 `conversions` | 单测 | 全平台 | ✅ `workspaces` 测试（DEVLOG 155） |
-| I-29 | 原子提交与覆盖备份（v1.8，ADR-0019） | 正常导入 / 覆盖已有文件 / 模拟中途失败 | 先写暂存目录再 rename 提交；覆盖前备份工作区文件；中途失败清理暂存并回滚，无半成品；Host/CLI 共用 `applyImport` | 单测 + CLI | 全平台 | ✅ `apply-import`/`import-pack` 测试 + CLI 手测（DEVLOG 156） |
-| I-30 | 预览同源、附件冲突与覆盖确认（v1.9，ADR-0022） | 预览含冲突与已有附件对象的包 | 预览目标路径与真实导入一致（同源 `planImportTargets`）、列出附件冲突数、客户端覆盖前二次确认 | 单测 | 全平台 | ✅ `commands` 测试（DEVLOG 163） |
-| I-31 | 导入进度与取消（v1.9，ADR-0021） | 通过 `task.start` 发起导入并 `task.poll` / `task.cancel` | 按 `IMPORT_STAGES` 发进度帧；取消抛 `E_TASK_CANCELLED`，已提交单元保留且可重试 | 单测 | 全平台 | ✅ `task-registry`/`exec-route`/`commands` 测试（DEVLOG 161） |
-| I-32 | SQLite 会话导入边界（v1.10，ADR-0024） | 包内会话 id 与目标 SQLite 会话冲突：`skip` / `overwrite`；目标存在其它 SQLite 会话时导入全新会话 | 预览标 `sqlite-storage` 且 `overwriteSupported:false`；`skip` 不写孤儿文件；`overwrite` 在写盘前拒绝「当前由 SQLite 存储托管…请改用「跳过」策略」；全新会话正常写 JSONL（由目标 DSH 懒迁移） | 单测 + CLI | 全平台 | ✅ `commands`/`import-pack`/`cli` 测试（DEVLOG 181） |
-| I-33 | 重建会话谱系保真（v1.10，ADR-0024） | `rebuildSessionViaService` 重建含 `origin`/`parentSession`/`agentPreset`/`isSeeded`/`delegationDepth` 的源会话 | 新会话保留上述 header 字段（`parentSession` 可被显式覆盖）；`stat()` 失败时回落默认值不崩溃 | 单测 | 全平台 | ✅ `rebuild` 测试（DEVLOG 181） |
+### 0.2 执行层级与标准命令对照表
 
-## 3. 跨平台专项与平台分化
+| 执行层级 | 定义 | 标准命令（仓库根；POSIX 与 PowerShell 5.1 均可用） |
+|---|---|---|
+| `Unit` | 纯函数、核心模块、错误码、清单、扫描、规划、改写、工作区恢复的单元测试 | `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs"` |
+| `E2E` | 一次性 `DSH_HOME` 下的 CLI、端到端客户端渲染、跨平台与性能/安全测试 | `node --test --experimental-test-isolation=none "tests/e2e/**/*.test.mjs"` |
+| `Compat` | 三道完备性防线与宿主兼容工具链测试 | `node --test --experimental-test-isolation=none "tests/compat/**/*.test.mjs"`；联网加 `DSH_COMPAT_NETWORK=1`（PowerShell：`$env:DSH_COMPAT_NETWORK = '1'`） |
+| `Host-Boot` | 在一次性 `DSH_HOME` 安装 `.tgz` 与真实 `@deepseek-ai/dsh`，交叉导入并由 `run-host-boot.mjs` 自动执行防线②/③ | `node scripts/ci/run-host-boot.mjs --tgz <fixture.tgz> --pack <fixture.dshpack> --expect-source-platform <win32\|linux> --log-dir <logDir>` |
+| `CDP` | 无头 Chrome/Edge CDP 驱动真实 Web UI（必须指向一次性 DSH 实例） | 先以 `--headless=new --remote-debugging-port=<port>` 启动浏览器，再执行 `node tests/e2e/cdp/cdp-flow-test.mjs`（端口/临时 home 按其文件头环境变量注入） |
+| `Manual-Visual` | 人工视觉基线核查，保留截图与核查记录 | 无自动化命令；`npm run check` 仅校验清单存在，不替代人工确认 |
 
-| ID | 背景 | 动作 | 预期结果 | 执行方式 | 平台 | 验收结果 |
-|---|---|---|---|---|---|---|
-| P-01 | cwd 跨平台改写 | Windows 导出包在 POSIX 规则下导入 | header.cwd 改写为目标路径，目录一致 | E2E | 全平台（模拟） | ✅ `cross-platform.test` |
-| P-02 | 合法名转换 | POSIX→Windows 含 `?*:` 文件名 | 自动安全重命名并写转换报告 | E2E | 全平台（模拟） | ✅ `cross-platform.test` |
-| P-03 | 预检报告可序列化 | 预检含风险工作区 | JSON 可读、逐项列出 | E2E | 全平台 | ✅ `cross-platform.test` |
-| P-04a | 符号链接（Windows） | 创建文件/目录链接后导出 | 文件链接解引用；目录链接跳过并记录 | 单测 | Windows（需开发者模式/管理员） | ✅ 2026-11-11 本机（开发者模式已开，scan/commands 用例通过） |
-| P-04b | 符号链接（POSIX） | 同上 | 同上（必跑） | 单测 | Linux/macOS | ✅ 2026-11-12 Linux（真实 POSIX 链接 + CLI 导出/导入：解引用 1、跳过 2）；✅ 2026-11-12 macOS（单测：文件链接解引用、目录链接跳过） |
-| P-05a | exec 位（POSIX） | 导入含可执行位文件 | 恢复 `755` | 单测 | Linux/macOS | ✅ 2026-11-12 Linux（devlog 134 修复 mode 传递；0755→0755，含单测）；✅ 2026-11-12 macOS（POSIX 目标恢复 0755） |
-| P-05c | 文件权限保真（POSIX，ADR-0016 B1） | 导入含 `0600`/`0644`/`0755` 文件；含 setuid 位；win32 源包 | 按包内 mode 恢复（剥离 setuid/setgid/sticky）；win32 源包仅恢复 exec 位；Windows 目标忽略 | 单测 + E2E | Linux/macOS | ✅ 2026-11-12 Linux（devlog 136）；✅ 2026-11-12 macOS（0600/0644/0755、setuid 剥离、win32 源包） |
-| P-05d | 目录权限保真（POSIX，ADR-0016 B2） | 导入含 `0700`/`0755`/`0500` 目录（含文件）；目录 setuid；win32 源包 | 两阶段恢复（先建可写 → 写完文件 → 深→浅 chmod），剥离 setuid/setgid；win32 源包跳过；Windows 目标忽略 | 单测 | Linux/macOS | ✅ 2026-11-12（devlog 138，Windows 208 项：199 pass + 9 skip）；✅ 2026-11-12 macOS（0700/0755/0500 两阶段；测试清理修复后 220/220） |
-| P-05b | exec 位（Windows） | 同上 | 忽略权限位并记录 | 单测 | Windows | ✅ 代码条件分支 |
-| P-06a | Windows 保留名/长路径 | 预检 `CON`、超长路径 | 列出风险，导入时跳过/重命名 | 单测 | Windows | ✅ `preflight` 测试（部分） |
-| P-06b | macOS 大小写不敏感 | 同名不同大小写文件 | 预检列出大小写冲突 | 单测 | macOS | ✅ 2026-11-12 macOS（APFS 大小写不敏感实测：A.txt/a.txt 同 inode；detectCaseCollisions 报 1 冲突） |
-| P-06c | Linux 大小写敏感 | 同名不同大小写文件 | 无冲突 | 单测 | Linux | ✅ 2026-11-12 Linux（冲突 0；darwin 阳性对照 2） |
-| P-07 | 中文/空格/长路径 | 导出导入中文目录、空格路径 | 正常读写 | 单测 + CDP | 全平台 | ✅ 现有测试（中文路径） |
-| P-08 | 主题/语言 | 切换深/浅主题、中/英 | 文案与配色跟随 | 用户人工确认 | 全平台 | ✅ 用户已确认（2026-11-11） |
-| P-09 | 状态事件 cwd（ADR-0017） | Windows 源包含 `working-directory/change`（源根内 + 源根外）→ POSIX 目标导入 | 事件 cwd 映射为目标绝对路径（源根外回落目标根）；同平台字节不变；会话在目标端可完成投影 | 单测 + 集成 | 全平台（模拟） | ✅ 2026-11-12 macOS：单测 + 一次性 DSH_HOME headless 复验（projection 通过） |
-| P-10 | `workspace-root/change` 双事件与重定位（v1.10，ADR-0024） | 导入含 `workspace-root/change {cwd, host}` 的会话：跨平台、同平台换目录、同平台同目录 | 重定位时两种事件 cwd 均改写；新事件 `data.host` 一律剥离（cwd 未变也剥离）；同平台同目录字节不变；`repair` 保留 `host` | 单测 | 全平台（模拟） | ✅ `session-rewrite` 测试（DEVLOG 181） |
+- 组合层级写 `+`（如 `Unit + E2E`、`Host-Boot + Compat`）。Windows PowerShell 5.1 中不得使用 `&&`/`||`，须用 `;` 并检查 `$LASTEXITCODE`；`node --test` 的 glob 必须保留双引号；受限沙箱加 `--experimental-test-isolation=none`。
+- 临时目录：POSIX 用 `/tmp/dsh-pack-and-go-e2e-<随机>`，PowerShell 用 `$env:TEMP` 下的 `dsh-pack-and-go-e2e-<随机>`；两者都写入 `.dsh-e2e-marker`。
 
-### 3.1 跨平台 CI（0.4.0 起的发布闸门）
+### 0.3 目标平台谓词与 `skip` 纪律
 
-自动化位置：`.github/workflows/cross-platform.yml`（push main / PR / 手动触发）。
+| 目标平台谓词 | 精确含义 |
+|---|---|
+| `All` | 任一受支持宿主平台（win32、linux、darwin）均须运行 |
+| `POSIX (linux/darwin)` | 仅 `process.platform ∈ {'linux','darwin'}` |
+| `Win32` | 仅 `process.platform === 'win32'` |
+| `Case-Insensitive (win32/darwin-APFS)` | 仅文件系统大小写不敏感的 win32 或 darwin-APFS |
+| `Case-Sensitive (linux-ext4)` | 仅大小写敏感的 linux-ext4 |
+| `Symlink-Capable (POSIX / win32-devmode)` | POSIX，或已启用开发者模式/具符号链接权限的 win32 |
 
-| Job | 平台 | 内容 | 判据 |
-|---|---|---|---|
-| `test` | ubuntu-latest（Node 24.22.3 / 26.x）、macos-latest、windows-latest（Node 24.22.3） | `npm run check` + `unit` / `e2e` / `compat` 全量测试 + `scripts/ci/cross-pack-fixture.mjs`（`npm pack` `.tgz` 脱离源码树 CLI 往返 + 真机生成 `fixture-win32.dshpack` / `fixture-linux.dshpack` 工件） | 全矩阵 0 失败（POSIX-only 用例在 Windows 上按预期 skip）；`.tgz` 白名单无遗漏且外部 CLI 可执行 |
-| `host-boot` | ubuntu-latest（消费 Win 包）、windows-latest（消费 Linux 包）（Node 24.22.3） | `npm i -g pnpm@11 @deepseek-ai/dsh@0.3.0-rc.4` → `scripts/ci/run-host-boot.mjs`（一次性 `DSH_HOME` 安装 `.tgz`，交叉导入对方平台 `.dshpack`，串联执行 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD`；第 5 步磁盘断言后自动执行防线 ②/③ `audit-runtime-home`，写 `<log-dir>/runtime-audit.json` 并断言 `audit.ok === true`） | 命令与 `/api/mover/exec` 已注册，无 `pending` / `*-FAILED` / `CORRUPT_SESSION`；导入会话 `formatStatus:"current"`、`hasProjections:true`、`agentAvailable:true`；`/mover list` 返回 `success`；磁盘事件已改写且 `host` 已剥离、非法文件名/大小写冲突已净化；落盘审计 `residueCount=0`、`unclassifiedFiles=[]`，`VERBATIM` 历史正文金丝雀正向保留（`verbatimCanary.found:true`），`--allow-open-gaps` 仅允许过渡期缺口编号并记入 `exemptedGaps` |
+非适用平台必须由测试运行器或 `node:test` 显式 `skip`（原因写明「平台不适用」），**不得**用条件分支静默 `return` 伪装成通过。平台跳过计入 `skip` 数，不计入 `pass`。
 
-**执行方式**
+### 0.4 四态状态标签定义
 
-1. 推送后打开仓库 Actions 页，等待 `cross-platform` 运行结束；
-2. 失败时下载 `host-boot-logs-ubuntu-latest` / `host-boot-logs-windows-latest` 工件（含 `boot.log`、`selftest.log`、`plugin-add.log`、`dump.log`），按下方本地命令复跑；
-3. 全矩阵 + 双平台 `host-boot` 全绿后，才允许 `npm publish`（见 `docs/RELEASE.md` §2）。
+| 状态标签 | 判定 | 测试载体写法 |
+|---|---|---|
+| `✅ 已就绪` | `0.4.0` 现行代码与现有自动化测试已满足本行 `v2.1` 判据 | 必须给出真实存在的 `tests/...` 路径 |
+| `⏳ 待修订（G-x）` | `0.4.0` 有旧版 `v1.x` 测试与部分实现，但断言/行为与 `SPEC v2.1` 有差项，Phase 3 销账 `G-x` 时必须改写断言 | 现有 `tests/...` 路径 |
+| `🆕 待新增（G-x）` | `SPEC v2.1` 新增或重定义判据，`0.4.0` 尚无满足它的自动化断言 | 既有测试文件路径（扩充）；若需新文件写「拟新增 `tests/...`」 |
+| `👁️ 人工基线` | 仅 `P-08` 的明暗主题与中英文观感，需人工核查并留痕 | 无自动化载体 |
 
-**本地等价命令（Windows / Linux / macOS 通用）**
+## 1. 导出验收用例（E-01 ~ E-27，对齐 DESIGN.md §3 导出行为决策树）
+
+| ID | 规格锚点 | 前置条件（Given） | 触发动作（When） | 可证伪预期判据（Then） | 执行层级 | 目标平台 | 现行状态与测试载体（0.4.0） |
+|---|---|---|---|---|---|---|---|
+| E-01 | FR-1 / FR-4 / DESIGN §3.2 | 一次性 `<DSH_HOME>`：已登记工作区 `ws-1`（含 `a.txt`），一条 `cwd` 落在其内、可导出（有 `location.path`）的 JSONL 会话 | Host 调用 `exportAllSessions`，选中该会话，`includeFiles: true`，输出到新 `.dshpack` | 包可被 `listZip` 读出；`manifest.mode === 'sessions+workspaces'`；`manifest.sessions.length === 1` 且 `header.id` 等于所选 id；`manifest.workspaces[0].key === 'ws-1'`、`fileCount >= 1`、`sizeBytes > 0`；ZIP 同时含 `sessions/` 下会话条目与 `workspaces/ws-1/files/a.txt`；`result.kind === 'success'` 且文本匹配 `已导出 1 个对话，含 1 个工作区（\\d+ 个文件）到 <包绝对路径>` | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/e2e/cli.test.mjs` |
+| E-02 | FR-1 / FR-3 / DESIGN §3.2 | 一次性 `<DSH_HOME>`；工作区 `ws-1` 含 `src/a.txt`（内容 `hello`）与空子目录 `empty/` | `exportWorkspacesOnly` 仅选该工作区导出到新路径 | `manifest.mode === 'workspaces'`；`manifest.sessions.length === 0`；`manifest.workspaces.length === 1` 且 `fileCount === 1`；ZIP 含 `workspaces/ws-1/files/src/a.txt` 且内容逐字节为 `hello`，含目录条目 `workspaces/ws-1/files/empty/`；`result.text` 匹配 `已导出 1 个工作区（1 个文件）到`；不产生 `sessions/` 会话文件 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-03 | FR-3 / EQ-4 / DESIGN §3.2 | 一次性 `<DSH_HOME>`；目录 `empty-ws/` 存在且无任何子项 | `exportWorkspacesOnly` 导出该空目录；再把包导入一次性目标 | `manifest.workspaces[0].fileCount === 0`、`sizeBytes === 0`；ZIP 无 `workspaces/ws-1/files/` 下的文件条目，仅保留目录骨架条目；导入结果成功且目标 `<targetRoot>/empty-ws` 为真实目录；`workspaceRegistry` 含该路径、文件数为 0；结果提示「暂无对话」 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-04 | FR-1 / DESIGN §3.4 | 临时 `out/` 目录存在且为空；另备一个已存在的目标文件名 `exact.dshpack` | ① `resolveExportTarget(outDir, 'demo')`；② `resolveExportTarget(exactFile, 'demo')`；③ 在 `out/demo.dshpack` 已存在时再次调用 ① | ① 返回 `out/demo.dshpack`；② 返回 `exactFile` 原样且不追加扩展名；③ 返回 `out/demo (1).dshpack`，已有 `demo.dshpack` 字节不变 | Unit | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-05 | FR-7 / NFR-6.1 | 目标保存路径 `<missingParent>/x.dshpack`，其父目录不存在，`<missingParent>` 下无任何文件 | 以该路径调用导出（Host 或 CLI） | 返回 `result.kind === 'error'`，文本包含 `目标目录不存在：<missingParent>`；`exists(<missingParent>) === false`；未创建任何 `.dshpack`、暂存或目录 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-06 | FR-1 / FR-7 / NFR-1.5 | 空选择或空目标：`exportWorkspacesOnly` 路径参数为空串、工作区列表为空数组；`planExport` 空选择 | 分别调用导出与计划函数 | 空路径返回错误文本逐字 `请填写保存位置。`；空工作区列表返回 `请至少选择一个工作区。`；`planExport` 空选择抛 `MoverError` 且 `code === 'E_PLAN_INVALID'`；无包文件生成、无暂存目录 | Unit | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/unit/plan-export.test.mjs` |
+| E-07 | FR-10 / EQ-1 / DESIGN §3.2 | 源会话链 `parent p`、`side s`、`subagent a`、`rewind r`（`r.origin === 'rewind'`、`parentSession === p`），四个均可导出 | ① 默认 `includeFork` 仅选 `r` 与 `a`；② 传 `includeFork: false` 仅选 `p` 与 `s` | ① 包内 `header.id` 集合为 `{r, a, p}`，不含其它无关会话，不自动拉入 `s`（非祖先）；② 包内仅 `{p, s}`，`a`、`r` 不出现在 `sessions/` 或 manifest；两轮均不改写任意源会话文件字节 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-08 | FR-4 / EQ-4 / NFR-2 | 工作区含 `node_modules/x.js`、`dist/y.js`、`__pycache__/z.pyc`、`.git/HEAD`、`keep.txt`、`.cache/w.txt` | ① 默认导出；② `full: true` 导出；③ 默认加 `exclude: ['.cache']` 导出 | ① manifest `fileCount === 2`，仅含 `keep.txt` 与 `.git/HEAD`，ZIP 无 `node_modules/`、`dist/`、`__pycache__/` 下条目；② 所有常规源文件均入包；③ `.cache/w.txt` 不入包且无关文件仍入包；三者的结果 `conversions` 记录排除统计且不报错 | Unit | All | ✅ 已就绪 — `tests/unit/scan.test.mjs` |
+| E-09 | FR-5 / NFR-2 / DESIGN §3.3 / G-5 | 一次性 `<DSH_HOME>`；一个工作区含 2 文件、一条归入其中的会话；记录 `EXPORT_STAGES` 与 `scanWorkspace` 磁盘遍历次数 | ① 分别以 `mode='sessions+workspaces'` 与 `mode='workspaces'` 导出且默认预检开；② 显式 `--no-preflight` 或 `preflight: false` 再导出 | ① 两种模式均产出预检报告且发生在写任何 ZIP 条目之前（`risks` 在首个 `pack-*` 帧前可观测）；两种模式的 `EXPORT_STAGES` 帧 `stage` 均严格按序为 `scan → preflight → pack-sessions → pack-workspaces → verify → done`，不许 `pack-*` 先于 `preflight`；同一工作区目录仅被 `scanWorkspace` 遍历 1 次，预检基于该次内存条目；② 显式关闭后阶段序列不含 `preflight`，不调用 `scanWorkspace` 作预检二次遍历 | Unit + E2E | All | ⏳ 待修订（G-5） — `tests/unit/commands.test.mjs`、`tests/unit/progress.test.mjs` |
+| E-10 | FR-4 / FR-13 / B-3 / DESIGN §3.2 / G-5 | 一次性 `<DSH_HOME>`；夹具会话事件含 `user/message`、`tool/result`、PTC 子调用、`compaction/summary`、`image/offload` 引用的 `sha256:*` 附件；其中 1 个引用对象在源库缺失；另有一个未被任何事件引用的附件对象 | ① Host 不传 `options.attachments` 导出；② Web UI 默认导出；③ CLI 不传 `--no-attachments` 导出；④ 三端分别显式关闭（`attachments:false` / 高级开关关 / `--no-attachments`） | ①②③ `manifest` 与 ZIP 均含全部存在事件引用对象且按 digest 分桶写到 `attachments/v1/{objects,file-objects,files}`，同内容只一份，未引用对象不入包；源对象缺失记入独立警告列表且导出仍 `kind === 'success'`；④ 三端包内 `attachments/` 条目数均为 0，结果文本含关闭附件提示；关闭时也不因缺失附件报错 | Unit + E2E + CDP | All | ⏳ 待修订（G-5） — `tests/unit/attachments.test.mjs`、`tests/unit/commands.test.mjs`、`tests/e2e/client-render.test.mjs` |
+| E-11 | FR-4 / FR-9 / DESIGN §3.2 | 一次性工作区：常规文件 `a.txt`；文件符号链接 `link-file -> a.txt`（目标在工作区内）；目录符号链接 `link-dir -> sub/`；指向不存在目标的文件链接 `broken -> nope` | 仅工作区导出至新包 | `manifest.workspaces[0].fileCount` 仅计常规文件与解引用的文件链接；ZIP 中 `link-file` 是普通文件条目且字节等于 `a.txt`；无 `link-dir` 与 `broken` 常规文件条目；`result.text` 含 `解引用 1 个符号链接` 与 `跳过` 及对应计数；`conversions` 逐条记录跳过，无 symlink 类型常规文件 | Unit | Symlink-Capable (POSIX / win32-devmode) | ✅ 已就绪 — `tests/unit/scan.test.mjs`、`tests/unit/commands.test.mjs` |
+| E-12 | FR-6 / NFR-2 | 一次性工作区含一个 64 KiB 可压缩文本文件 `big.txt` | ① 默认（deflate）导出；② `compress: false` 或 CLI `--no-compress` 导出 | ① ZIP 条目压缩方法为 deflate（方法号 8），包字节数小于 ②；② 条目方法为 store（方法号 0），`listZip` 返回该条目原文件大小等于 65536；两包均可被 `listZip` 完整读出且内容 SHA-256 一致，无关条目不被改写 | Unit | All | ✅ 已就绪 — `tests/unit/zip-writer.test.mjs`、`tests/unit/zip-stream.test.mjs` |
+| E-13 | FR-9 / NFR-3 / DESIGN §7.1 | 由合成 ZIP 或 POSIX 源提供条目清单，含 Windows 非法文件名 `aux.txt`、`bad:name.txt`、以点结尾 `dot.` | ① 对 `targetPlatform:'win32'` 运行 `preflightWorkspace`；② 导入该包到一次性 win32 目标 | ① 报告可 `JSON.stringify`，`risks` 含 `kind === 'reserved-name'`、`'invalid-name'`、`'trailing-dot-space'` 的条目，且每条有 `path` 与 `suggestion`；② 导入不抛错，目标目录无上述原名文件，改名后各文件内容与源一一对应，`conversions` 含对应 `renamed` 记录且零静默丢弃 | Unit + E2E | Win32 | ✅ 已就绪 — `tests/unit/preflight.test.mjs`、`tests/e2e/cross-platform.test.mjs` |
+| E-14 | FR-5 / FR-8 / DESIGN §3.5 | 一次性 `DSH_HOME`；会话导出中途注入写失败/`AbortSignal` 取消（或在可写流上模拟 `error`） | 启动导出，在写入任一 ZIP 条目后触发失败/取消 | 返回 `MoverError` 或 `result.kind === 'error'`；取消时 `code === 'E_TASK_CANCELLED'`；目标 `.dshpack` 路径不存在任何残留半包；无 `write after end`/未处理拒绝；清理后以同参数重试返回 `kind === 'success'` 并得到可读 ZIP | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/unit/zip-stream.test.mjs` |
+| E-15 | FR-7 / NFR-6.1 / DESIGN §3.4 | 一次性工作区含 2 文件、1 个解引用文件链接；一条 JSONL 会话；`machineName` 未关闭 | `exportAllSessions` 成功导出一次（`includeFiles: true`，默认预检） | `result.text` 逐项包含：`已导出 1 个对话`、`含 1 个工作区`、`（2 个文件）` 或计数含解引用后的文件数、`到 <resolve 后绝对路径>`、`（<ZIP 字节数> 字节）`、`解引用 1 个符号链接`、`预检` 及其项数；文本给出的路径 `exists === true` 且 `stat.size` 等于括号内字节数 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-16 | FR-1 / NFR-6.1 / DESIGN §3.2 | 工作区 A 可读；工作区 B 的 `stat`/`readdir` 失败（无效权限或测试钩子注入） | ① 默认导出 A+B；② `--strict`/`strict:true` 导出 A+B | ① `kind === 'success'`，`manifest.workspaces` 只含 A，结果列出 B 路径与原因，`skippedWorkspaces` 含 B，A 的文件完整；② `kind === 'error'`，文本以 `导出中止（--strict）` 开头并列出 B，目标路径无半包且未改写既有文件 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-17 | FR-4 / NFR-4 / DESIGN §7.1 | 工作区 `ws`；内部文件链接 `inside-link -> a.txt`；越界文件链接 `outside -> ../secret.txt`（指向工作区外真实文件） | 扫描/导出该工作区，目标平台为 `win32` 以触发符号链接风险 | 包内只有 `a.txt` 与 `inside-link`；`outside` 不入包且其目标内容不出现于任何 ZIP 条目；`conversions`/风险记录含 `symlink-outside` 条目并带相对路径 `outside`；`secret.txt` 未被修改 | Unit | Symlink-Capable (POSIX / win32-devmode) | ✅ 已就绪 — `tests/unit/scan.test.mjs`、`tests/unit/preflight.test.mjs` |
+| E-18 | FR-7 / ADR-0022 | `manifest` 可构造；导出选项 `machineName` 可设为字符串或 `false`；同时准备旧包（无 `source.machineName`） | ① 默认导出；② `machineName:false` 导出；③ 对旧包调用 `inspectPack` | ① `manifest.source.machineName` 为非空字符串；② `manifest.source.machineName === undefined`（字段缺失）；③ 预览正常返回且来源机器展示为空/「未知」，不抛错、不写盘 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/unit/manifest.test.mjs` |
+| E-19 | FR-5 / NFR-6.3 / DESIGN §8.2 | `taskRegistry` 可用；导出任务可被取消的夹具 | ① `task.start('export',…)`；② 轮询 `task.poll`；③ 在 `scan`/`pack-*` 阶段调用 `task.cancel` | ① 返回任务 id，`poll` 的 `stage` 属于 `EXPORT_STAGES` 且按序推进；② 完成态 `stage === 'done'`、`ok === true`；③ 取消态 `error.code === 'E_TASK_CANCELLED'`，临时包清理，随后同参数重启成功；`E_TASK_NOT_FOUND` 仅用于不存在任务 id | Unit + E2E | All | ✅ 已就绪 — `tests/unit/task-registry.test.mjs`、`tests/unit/progress.test.mjs`、`tests/unit/commands.test.mjs` |
+| E-20 | FR-1 / FR-7 / DESIGN §3.2 | 一次性 `DSH_HOME`；`session.list` 返回 2 个 SQLite 路由会话（无 `location.path` 或 `.segments/*.json`）与 1 个正常 JSONL 会话；`listCatalog` 可返回 `nonExportableIds` | ① 仅选 SQLite；② 混选 SQLite+JSONL 默认；③ 混选且 `strict:true` | ① `kind === 'error'`，文本逐字含 `所选 2 个对话采用非 JSONL 存储（如 SQLite），当前版本仅支持导出默认 JSONL 存储的对话。`，不生成包；② `kind === 'success'`，manifest 只含 JSONL 会话，`result.text` 含 `已跳过 2 个非 JSONL（SQLite）存储的对话`，`listCatalog().nonExportableIds` 恰含那两个 id；③ `kind === 'error'` 且列出被拒会话，无包产物 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/e2e/client-render.test.mjs` |
+| E-21 | FR-10 / EQ-1 / DESIGN §3.2 | 源会话：`p` 主会话；`s` 的 `origin === 'side'`、`parentSession === p`；`sub` 的 `origin === 'subagent'`、`parentSession === p`；`r` 的 `origin === 'rewind'`、`parentSession === p`；另有无关 `u` | ① 仅选 `s` 默认导出；② 仅选 `sub` 默认导出；③ 仅选 `r` 默认导出；④ 选 `p` 与 `s` 且 `includeFork:false` | ① 包内 `header.id` 集合为 `{s, p}`；② 为 `{sub, p}`；③ 为 `{r}` 且不含 `p`，`r` 的 `origin` 与 `parentSession` 原样；④ 为 `{p, s}` 且无其它；所有轮次 `u` 均不入包，源文件字节不变 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| E-22 | FR-2 / FR-12 / EQ-5 | 一次性 `DSH_HOME` 的 `session.list` 含一个 SQLite 路由会话 `sq` 与一个 JSONL 会话 `js` | ① 在 Web UI 会话树渲染列表；② 触发工作区行「全选」；③ 构造 `sq` 已存在的目标并预览 SQLite 冲突 | ① `sq` 行置灰不可勾选且文案含 `（SQLite 存储，暂不支持导出）`，`js` 可勾选；② 选中集合不含 `sq`；③ 预览/冲突项 `reason === 'sqlite-storage'`、`overwriteSupported === false`，界面显示 `不可覆盖（SQLite 存储）`；任何情况下不写 `sq` 会话文件 | Unit + E2E | All | ✅ 已就绪 — `tests/e2e/client-render.test.mjs`、`tests/unit/commands.test.mjs` |
+| E-23 | EQ-1 / FR-2 / FR-4 / DESIGN §3.2 / G-5 | 一次性 `<DSH_HOME>`：源端按顺序已登记工作区 `ws-1`（真实 `title` 为 `"My App"`、目录名 `dir-x`）与 `ws-2`（`title` 为 `"Second"`、目录名 `dir-y`）；会话 `s1` 的 `cwd` 在 `dir-x` 内、`s2` 在 `dir-y` 内、`s3` 不在任何已登记工作区 | 以 `includeFiles: false`（Web UI 关「含项目文件」或 Host/CLI 等价）导出 `s1`、`s2`、`s3` | `manifest.mode === 'sessions'`；`sessions[0].workspaceKey === 'ws-1'`、`sessions[1].workspaceKey === 'ws-2'`、`sessions[2].workspaceKey === undefined`；`manifest.workspaces.length === 2` 且 `workspaces[0]` 为 `{key:'ws-1', title:'My App', fileCount:0, sizeBytes:0}`（标题非 `'dir-x'`）、`workspaces[1]` 为 `{key:'ws-2', title:'Second', fileCount:0, sizeBytes:0}`，数组顺序与源端登记顺序一致；ZIP 中匹配 `workspaces/*/files/*` 的条目数为 0；不写任何项目文件 | Unit + E2E | All | 🆕 待新增（G-5） — `tests/unit/commands.test.mjs` |
+| E-24 | EQ-1 / B-1 / FR-2 / FR-3 / §5.2.1 / DESIGN §3.2 / G-3 | 一次性 `<DSH_HOME>`；会话 `s_pin` 在 `global.pinnedSessionIds`、`s_arc` 在 `global.archivedSessionIds`、`s_norm` 不在两集合；人为构造同时出现在两集合的异常会话 `s_both`；四条会话均可导出 | ① Host 默认导出四条；② CLI `export` 默认导出同一选择 | 两包 `manifest.schemaVersion === 2`；`manifest.sessions[]` 按 id 精确为：`s_pin → {pinned:true, archived:false}`、`s_arc → {pinned:false, archived:true}`、`s_norm → {pinned:false, archived:false}`、`s_both → {pinned:false, archived:true}`（归档优先，互斥）；Host 与 CLI 两包对应字段逐项相等；源端 `workspace.json` 未被改写 | Unit + E2E | All | 🆕 待新增（G-3） — `tests/unit/commands.test.mjs`、`tests/e2e/cli.test.mjs` |
+| E-25 | FR-2 / FR-4 / NFR-1.5 / DESIGN §3.4 / G-5 | 客户端测试夹具：三个入口状态可用——① 树中仅选未归组对话（`M=0`）；② 未选任何工作区/会话（`M=0`）且 `userTouchedIncludeFiles === false`；③ 用户手动取消 `includeFiles` 后 `userTouchedIncludeFiles === true`；目录体积估算 `size` 为测试桩 | ① 渲染打开导出页；仅勾未归组对话；② 在状态②勾选 `ws-1` 行或其下任一未归档对话（使 `M>0`）；③ 在状态③再增减任一工作区/会话勾选 | 顶部两入口文案逐字为「按对话与工作区选择（默认）」与「仅空工作区或项目文件」；① `includeFiles.disabled === true`、`includeFiles.checked === false`，提示文案逐字「所选对话未关联项目文件夹」，此状态不调用 `size`；② 勾选后 `includeFiles.checked === true` 且 `disabled === false`，250–300 ms 防抖窗口结束后恰触发 1 次 `size` 估算（窗口内多次变化不额外触发）；③ `includeFiles.checked` 保持 `false`，不被再次自动置真，且不因覆盖用户选择而触发新的 `size` | E2E + CDP | All | 🆕 待新增（G-5） — `tests/e2e/client-render.test.mjs` |
+| E-26 | FR-2 / NFR-1 / DESIGN §3.4 / G-5 | 客户端夹具，工作区数 M 与已选对话数 N 可设；`M=3,N=5` 且体积估算结果 `X=840` MB；另备 `M=2,N=4` 与 `M=0,N=3`；`includeAttachments` 默认 true | 依次渲染三态：① `includeFiles=true, M>0`；② `includeFiles=false, M>0`；③ `includeFiles=false, M=0` | 底部固定摘要栏文案逐字为：① `已选 3 个工作区 · 5 个对话 · 含项目文件约 840 MB（默认含对话附件）`；② `已选 4 个对话（保留 2 个工作区归组，不含项目代码文件）`；③ `已选 3 个未分组对话（默认含对话附件）`；不渲染旧版「已选 N 个工作区 · N 个对话 · 含项目文件约 X MB」替代文本，不含内部术语（如 `includeFiles`、`workspaceKey`） | E2E + CDP | All | 🆕 待新增（G-5） — `tests/e2e/client-render.test.mjs` |
+| E-27 | FR-2 / FR-3 / DESIGN §3.4 / G-3 / G-5 | 客户端夹具：工作区 `ws-1` 含 `s_norm`、`s_pin`（置顶）、`s_arc`（归档）、`s_sq`（SQLite 路由）；`s_arc` 的 `origin` 普通、`parentSession` 无；默认「显示已归档」关 | ① 初始渲染会话树；② 打开「显示已归档」并单独勾选 `s_arc`；③ 关闭再打开「显示已归档」，点击 `ws-1` 行级全选复选框 | ① 树中无 `s_arc` 节点，`s_norm`/`s_pin` 可见且默认勾选；② `s_arc` 可见、可勾选，导出选择中其 manifest 项 `archived === true`；单勾 `s_arc` 不自动勾入其它会话；③ 全选后选中集合恰为 `{s_norm, s_pin}`，不含 `s_arc` 与 `s_sq`；`s_norm`/`s_pin` 原有归属不变 | E2E + CDP | All | 🆕 待新增（G-3 / G-5） — `tests/e2e/client-render.test.mjs` |
+
+## 2. 导入与会话修复验收用例（I-01 ~ I-40、R-01 ~ R-03，对齐 DESIGN.md §4 / §5 / §6）
+
+| ID | 规格锚点 | 前置条件（Given） | 触发动作（When） | 可证伪预期判据（Then） | 执行层级 | 目标平台 | 现行状态与测试载体（0.4.0） |
+|---|---|---|---|---|---|---|---|
+| I-01 | FR-7 / FR-8 / DESIGN §4.9 | 一次性 `<DSH_HOME>` 与空 `<targetRoot>`；夹具：空 `packPath`、空 `targetRoot`、不存在文件、非 ZIP 字节、ZIP 内 `manifest.json` 非 JSON | 分别调用 `importPack`/CLI `import` | 空包返回 `缺少迁移包路径。`；空目标返回 `请先选择目标目录：导入必须指定目录，不会自动回退到默认位置。`；不存在/非 ZIP/坏 manifest 返回 `kind:'error'` 且错误 `code` 分别映射到 `E_PACK_INVALID`/`E_PACK_INVALID`/`E_MANIFEST_INVALID`；写盘前拒绝：`<sessionRoot>`、`<targetRoot>`、`attachments/v1`、`dsh-pack-and-go-backup` 零新增或修改文件 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-02 | FR-8 / 兼容契约 | 有效包与一次性目标，已存在任意会话或全新目标 | 调用导入并传 `sessionPolicy:'new-id'` | 返回错误文本逐字含 `「另存为新对话」已移除；请选择「跳过」或「覆盖」。`；不读取写入部分会话，目标零文件变更 | Unit | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| I-03 | FR-8 / DESIGN §4.6 | 有效单会话包 `s1`（`header.cwd` 指向源绝对路径）；`<targetRoot>` 本身不存在，其父目录存在 | 调用 `importPack` 指向 `<targetRoot>` | 返回 `kind:'success'`；`<targetRoot>` 被递归创建为目录；`s1` 写入目标会话目录且 `header.cwd` 重绑定到 `<targetRoot>/_ungrouped`（若包无 `workspaceKey`）或对应目标工作区路径；写后文件可被 `scanFrames` 解析 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/import-pack.test.mjs`、`tests/unit/commands.test.mjs` |
+| I-04 | EQ-1 / FR-8 / DESIGN §4.2 | 目标已有已登记工作区 `ws-old`，路径 `<wsDir>` 含项目文件 `old.txt`；包内工作区标题相同但 `pathMap` 指向/规划目标恰为 `<wsDir>` | 导入该包，冲突策略 `workspace:'merge'` | `planImportTargets` 对目标工作区给出 `action:'reuse'`；清单/结果复用同一 `<wsDir>` 而不创建 `(1)`；`old.txt` 保留；会话归入 `<wsDir>` 且只有一份；目标无迁移/删除旧目录动作 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/plan-import.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-05 | EQ-1 / FR-8 / FR-11 / DESIGN §4.2 | 目标已登记工作区标题 `proj`、物理路径 `A/proj`；包内另有同名工作区 `proj` 需落到 `B/proj`（`A != B`） | 导入包并计算落点、预览侧栏名 | 物理落点 `planImportTargets` 给出 `B/proj`（`action:'create'`，不与 `A/proj` 合并）；`resolveWorkspaceTitle` 返回 `proj（导入 1）`（全角括号）；原 `A/proj` 登记与文件零改动；目标最终两个工作区各自独立登记 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/workspace-title.test.mjs`、`tests/unit/commands.test.mjs` |
+| I-06 | FR-8 / DESIGN §4.2 | 目标存在未登记空目录 `<targetRoot>/proj`（0 条目）；包内工作区标题 `proj` 映射到该目录 | 执行 `planImportTargets` 并实际导入 | 目标条目 `action:'reuse'`、`reason` 为空目录未登记复用；不生成 `proj (1)`；会话 `targetCwd` 指向 `<targetRoot>/proj`；导入后目录登记为工作区、文件还原，原有空目录未被删除重建为其它名字 | Unit | All | ✅ 已就绪 — `tests/unit/plan-import.test.mjs` |
+| I-07 | FR-8 / EQ-4 / DESIGN §4.2 | 目标存在未登记非空目录 `<targetRoot>/proj`，内有 `keep.txt='user'`；包内工作区 `proj` 映射目标根 | 执行 `planImportTargets` 并导入 | 工作区目标条目 `action:'rename'`、`targetPath === <targetRoot>/proj (1)`（半角空格加 `(1)`）；`<targetRoot>/proj/keep.txt` 仍为 `'user'` 且目录未被登记；新工作区文件落在 `proj (1)`，会话归属新目录 | Unit | All | ✅ 已就绪 — `tests/unit/plan-import.test.mjs` |
+| I-08 | FR-3 / FR-8 / EQ-4 | 包内工作区 `ws-empty` `fileCount:0`、`sessions:[]`；目标一次性 | 导入该仅工作区空包 | `workspaceRegistry.list()` 含该目标路径的登记记录（标题与来源一致）；目标目录被创建；manifest 工作区 `fileCount === 0`；结果成功并包含「暂无对话」提示；无会话文件凭空生成，不写 `sessions/` 条目 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| I-09 | FR-8 / DESIGN §4.6 | 目标工作区已含同名文件 `proj/a.txt` 内容 `old`；包内同工作区 `a.txt` 内容 `new` | 导入并采用覆盖 | 导入后 `a.txt` 内容为 `new`；结果文本含 `覆盖 1 个文件`；`dsh-pack-and-go-backup/<stamp>/workspaces/ws-1/a.txt`（或实际工作区键路径）存在且字节为 `old`；无关文件 `b.txt` 字节不变 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/import-pack.test.mjs`、`tests/unit/apply-import.test.mjs` |
+| I-10 | FR-8 / DESIGN §4.3 | 目标已存在会话 `s1`，其 `cwd` 等于目标工作区路径；目标磁盘会话文件字节为 `OLD`；包内同 id `s1` 的新字节为 `NEW` 且同 `cwd` | ① 默认 `sessionPolicy:'skip'` 导入；② `sessionPolicy:'overwrite'` 导入 | ① `planImport` 中 `s1.action === 'skip'`；目标文件仍逐字节为 `OLD`，结果列出跳过数，不写备份、不新增同 id 文件；② `s1.action === 'overwrite'`、`targetCwd` 与现有 `cwd` 相同（原地）；写入后目标恰一份 `s1` 且为新会话内容，备份目录含旧文件字节，结果不含迁移覆盖 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/import-pack.test.mjs`、`tests/e2e/cli.test.mjs` |
+| I-11 | FR-8 / DESIGN §4.3 | 目标已存在会话 `s1` 位于 `<sessionRoot>/<projA>/.s1`（cwd 工作区 A）；包内同 id `s1` 的 `cwd` 属于目标工作区 B 目录；目标 B 尚无该会话 | 以 `sessionPolicy:'overwrite'` 导入 | `planImport` 对 `s1` 给出 `action:'overwrite'` 且 `migrateFrom` 指向 A 的原会话路径、`targetCwd` 指向 B；写入后 A 原会话路径不存在、B 路径存在且 `header.cwd` 为 B；备份保留 A 旧文件；结果含 `迁移覆盖：` 及工作区/会话名与原→新路径；同 id 在磁盘仅一份 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/plan-import.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-12 | FR-8 / DESIGN §4.3 | 目标存在同 id 会话 `s1`，但其既有快照无 `header.cwd` 且无法定位其旧路径（`existingCwdById` 无该 id，磁盘也无不含可解析 cwd 的定位）；包策略覆盖 | 调用 `importPack`/`planImport` 覆盖该会话 | 返回错误：`MoverError.code === 'E_PACK_INVALID'`（或统一结果 `kind:'error'` 且文本含 `无法覆盖：1 个对话找不到现有位置（请改用「跳过」，或重启 DSH 后重试）。`）；写盘前拒绝：`<sessionRoot>`、`<targetRoot>`、附件与备份根零新增或修改文件；其它新会话也不得被部分写入 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/import-pack.test.mjs`、`tests/unit/commands.test.mjs` |
+| I-13 | EQ-1 / EQ-3 / R-1 / FR-8 / DESIGN §4.3 / §6.2 / G-2 / G-5 | 一次性源 `DSH_HOME` 与目标；包只含无 `workspaceKey` 会话 `s_u`（源 `cwd` 为源平台绝对路径）；覆盖同平台、Win→POSIX、POSIX→Win 三种方向；另预置目标已有无关工作区 `OtherWs` | 导入该包；随后在目标登记新工作区 `<targetRoot>/OtherWs` 并重新打开宿主/列表 | `header.cwd === resolve(targetRoot, '_ungrouped')` 且 `isAbsolute(header.cwd) === true`；`<targetRoot>/_ungrouped` 真实存在且 `stat.isDirectory() === true`；`workspaceRegistry.list()` 与 `storages/workspace.json` 中均**不存在**指向 `_ungrouped` 的工作区记录；目标无「按 cwd 反查已登记工作区」把 `s_u` 挂到 `OtherWs` 的旧兜底（`OtherWs.sessionIds` 不含 `s_u`，`s_u` 仍在「未归入工作区」）；真实宿主加载该会话返回 `formatStatus:'current'`、`hasProjections:true`、`agentAvailable:true`；负向：不保留源 cwd，不让后续登记的工作区吞并 `s_u` | Unit + E2E + Host-Boot | All | ⏳ 待修订（G-2 / G-5） — `tests/unit/import-pack.test.mjs`、`tests/unit/plan-import.test.mjs`、`tests/unit/commands.test.mjs` |
+| I-14 | EQ-1 / B-2 / FR-10 / FR-14 / DESIGN §4.4 / G-5 | `planImport` 夹具，`existingIds` 与 session action 可注入；四条分支各自独立：① 子 `c.origin==='rewind'`，`parentSession='p'`，`p` 既不在包也不在目标；② 子非 rewind，父本次 `action∈{'import','overwrite'}`；③ 子非 rewind，父本次 `action==='skip'` 且 `existingIds.has(parentId)===true`；④ 子非 rewind，父既不在本次写入集也不在 `existingIds` | 分别调用 `planImport` | ① `c.action === 'import'`，`p` 不在写入集、不会被复活/写入；② `c.action === 'import'`；③ 对 `origin` 为 `side`/`subagent`/fork 的子均 `c.action === 'import'`，`c.targetCwd` 已定，写入后 `header.parentSession === parentId`，目标既有父会话文件字节与 mtime 语义不变；④ `c.action === 'skip'`、`c.reason === 'missing-parent'`，输出警告，目标磁盘不写入该子会话；负向：分支③不得把子降级为 skip，分支④不得写盘或复活父 | Unit | All | ⏳ 待修订（G-5） — `tests/unit/plan-import.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-15 | FR-13 / FR-8 / DESIGN §4.7 | 一次性目标；包内既有会话 `s_skip`（目标已存在，策略跳过）引用附件 `sha256:<A>`，包内新会话 `s_in` 引用 `sha256:<B>`；目标附件库两者均不存在 | 导入并采用默认 skip | `s_skip` 目标会话文件逐字节不变；目标 `attachments/v1` 下不存在 `<A>`；`s_in` 被写入且其引用的 `<B>` 按内容寻址恢复、字节哈希等于包内对象；结果列跳过数，`attachments/v1` 不因 `s_skip` 新增任何对象 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/attachments.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-16 | FR-13 / DESIGN §4.7 | 一次性目标：包内新会话 `s1` 引用附件 `sha256:<A>`。目标分场景：不存在该对象；已有同内容对象；写对象位置权限拒（注入 `EPERM`）；包条目缺对象（清单引用但 ZIP 无该条目） | 分别导入 | 不存在→按 `attachments/v1` 规则写回且内容 SHA-256 与包内一致；已存在同内容→不产生第二份，字节不变（或原子覆盖为相同内容）；`EPERM`→导入 `kind:'success'`，结果警告含该相对路径，其他会话/附件成功；缺对象→结果警告明确缺失，不阻断其他内容；负向：任何警告场景都不得静默吞掉，也不得把失败对象计为已恢复 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/attachments.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-17 | FR-11 / DESIGN §4.8 / §6.1 | 目标 `workspaceRegistry` 已有工作区 `ws-old` 且 `ws-old.sessionIds` 含 `s1`；包内 `s1` 的 `workspaceKey` 属于新工作区 `ws-new`（目标将新建） | 导入该包 | 目标 `ws-new.sessionIds` 包含 `s1`；`ws-old.sessionIds` 不包含 `s1`（迁移 detach）；`workspaceRegistry` 的 attach/detach 调用各至少一次且只针对该会话；`storages/workspace.json` 中 `s1` 仅出现在一个工作区成员数组内，`global` 状态不重复 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/register.test.mjs`、`tests/unit/commands.test.mjs` |
+| I-18 | FR-11 / DESIGN §6.1 | 目标 `storages/workspace.json` 已有工作区 `ws-a`（路径 `A`）与 `ws-b`（路径 `B`），两者 `sessionIds` 均含 `s1`；目标会话 `s1` 的 `header.cwd` 落在路径 `A` 下 | 导入触发工作区登记/宿主重启后读取目标注册表 | `ws-a.sessionIds` 含 `s1`；`ws-b.sessionIds` 不含 `s1`（仅保留 cwd 匹配的归属，其余 detach）；`storages/workspace.json` 与重新启动后的 `workspaceRegistry.list()` 对 `s1` 只有一份归属；无关会话成员不变 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/register.test.mjs`、`tests/unit/commands.test.mjs` |
+| I-19 | FR-8 / FR-12 / DESIGN §4.8 / §6.4 | 一次性目标；夹具同时含迁移覆盖、文件覆盖、旧格式会话、导入前已打开会话、新建空工作区 | 执行导入 | `result.text` 为中文摘要，包含：被覆盖文件计数、`迁移覆盖：`项、旧格式提示 `旧格式，打开时自动迁移`、已打开会话需重启提示（含 `需重启 DSH`）、空工作区 `暂无对话` 与重启提示；成功文案含目标绝对路径、会话/工作区计数；不把警告项省略或写成纯成功 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs` |
+| I-20 | 兼容契约 / FR-14 / DESIGN §5.5 | 构造 `manifest.sessionFormat === 3` 的旧包；一次性目标 | 导入该包 | 目标会话文件以旧格式 v3 语义直接写入（可被 `scanFrames` 读出且 header/事件数与原包一致）；结果文本含 `旧格式，打开时自动迁移`；不尝试按当前 v4 重写事件；不丢会话、不报 `E_SESSION_VERSION_UNSUPPORTED` | Unit | All | ✅ 已就绪 — `tests/unit/import-pack.test.mjs` |
+| I-21 | 兼容契约 / FR-14 / DESIGN §4.9 | 构造 `manifest.schemaVersion === 3`（高于现行 2）的包；一次性目标 | 调用 `importPack`/CLI `import` | 返回错误，`MoverError.code === 'E_MANIFEST_VERSION_TOO_NEW'`；错误文本/title 表达需升级插件并包含 `请先升级本机 DSH 插件`；写盘前拒绝：目标会话、附件、工作区登记、备份根零文件变化 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/manifest.test.mjs`、`tests/unit/commands.test.mjs` |
+| I-22 | FR-11 / DESIGN §6.1 / §9 | 一次性 `DSH_HOME`，真实/模拟宿主服务：`sessionPersistence.resolveAgent`、`workspaceRegistry.attach`、事件广播全部为可记录 spy；包内新会话 `s1` 属新工作区 `ws-new` | 通过 Host `/api/mover/exec` `import` 导入；等待完成 | `workspaceRegistry.attach` 被调用且参数含 `s1` 与新工作区；`resolveAgent` 至少对写入会话被调用（可重新加载）；宿主广播/更新事件在导入成功后触发，左侧列表查询可见 `ws-new` 与 `s1`；结果 `kind:'success'`；无会话时也至少完成工作区登记 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/unit/register.test.mjs` |
+| I-23 | FR-12 / ADR-0022 / DESIGN §4.1 | 目标已有同 id 会话，其 `cwd` 与包内目标 `cwd` 不同；另一同 id 会话同 `cwd`；另有一个全新会话；预览数据来自 `inspectPack` | 调用预览（Host `inspect`/CLI `import --dry-run`） | 预览逐项类型明确：迁移覆盖项文案含 `覆盖将迁移` 与旧→新路径；原地恢复项文案含 `原地恢复`；SQLite 冲突项含 `不可覆盖（SQLite 存储）`；全新项标为新增/导入；预览调用前后目标磁盘字节与注册表零变化，且预览结果与随后同参数导入的计划动作逐项一致 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/e2e/cli.test.mjs` |
+| I-24 | EQ-2 / FR-15 / DESIGN §5.3 | 包内会话含 `deliverables/presented`：`data.files[]` 路径为源 Windows 反斜杠绝对路径（位于源工作区内），以及一个 `tool` 结果 `meta.cwd` 为源绝对路径；导入目标为 POSIX 目录或同平台换目录 | 导入后解压读取目标会话事件 | 该事件 `data.files[].path` 全部为工作区相对 POSIX 路径（不含盘符、不含 `\\`、非绝对）；以目标工作区根 `join` 后对应文件真实存在；`meta.cwd === targetCwd`；历史正文/工具输出中的源路径文字（若有）不被改写；无关会话字节不变 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/import-pack.test.mjs`、`tests/e2e/cross-platform.test.mjs` |
+| I-25 | EQ-3 / L-1~L-4 / FR-8 / DESIGN §5.4 / G-1 | 两类夹具：① 同 OS 双 `DSH_HOME`（如 `win32 → win32`，源 A 导出、目标 B 换目录）；② 跨 OS（Win→POSIX、POSIX→Win）。会话含 `permission/preset:'auto'`、`sandbox/mode:'danger-full-access'`、`approval/policy:'never'`、`workspace-root/change` 且 `data.host` 非空；另备对照会话含 `permission/preset:'read-only'` + `approval/policy:'never'`（非 `auto` 伴随） | 从 A 导出为包，分别导入 B 的一次性 `DSH_HOME` | 导入后四事件改写成立且与平台组合无关：`workspace-root/change.data.host === undefined`；`permission/preset` 值变 `'workspace-write'`；`sandbox/mode` 变 `'workspace-write'`；`approval/policy` 变 `'ask'`；对照会话 `permission/preset === 'read-only'`、`approval/policy === 'never'` 原样保留；同平台不同目录同样生效（不得因 `source.platform === targetPlatform` 跳过）；用户历史正文不改；仅改写目标事件帧 | Unit + E2E | All | ⏳ 待修订（G-1） — `tests/unit/import-pack.test.mjs`、`tests/unit/session-rewrite.test.mjs` |
+| I-26 | NFR-2 / FR-7 / DESIGN §2.3 | ZIP 含 deflate 大条目与 store 条目；另构造声明解压总大小超过 4 GiB 的 ZIP 头 | ① `listZip`/`readCentralDirectory`；② `readZipEntry` 读取单条；③ 触发总解压量超限 | ① 仅读中央目录：不调用/不触发 inflate 解压，返回各条目真实压缩大小与解压大小、CRC；② 只解压指定条目且内容正确；③ 超总量抛 `MoverError` 且 `code === 'E_PACK_TOO_LARGE'`，不返回截断数据、不把超限包部分写入目标 | Unit | All | ✅ 已就绪 — `tests/unit/zip-reader.test.mjs` |
+| I-27 | FR-8 / DESIGN §4.2 | 目标根为空；清单含：已登记路径工作区、新路径工作区、未登记空目录工作区、未登记非空目录工作区、同包两个同名新工作区；`registeredPathKeys` 含已登记路径 | 调用 `planImportTargets` | 五类依次得 `action:'reuse'`（已登记）、`'create'`、`'reuse'`（空目录）、`'rename'`（非空）、第二个同名得 `'rename'` 且路径带 `(1)`；每项有 `reason`；不静默合并任何两个物理目标；无副作用（纯函数不创建目录） | Unit | All | ✅ 已就绪 — `tests/unit/plan-import.test.mjs` |
+| I-28 | FR-9 / DESIGN §7.1 | 目标 `win32`：源包（POSIX 源或合成 ZIP）含逐段非法字符条目、保留名 `CON`、大小写冲突 `A.txt`/`a.txt`、长度超过 240 字符的路径；另 POSIX 目标同逻辑夹具 | 导入并读取 `conversions` 与目标文件 | 每段非法名被净化且目标可创建；`CON` 变为非保留名；大小写冲突按目录分组追加 ` (n)`，两个源文件内容均保留且目标无互相覆盖；>240 字符条目被跳过并在 `conversions` 记 `path-too-long`（目标不存在该长路径）；每条转换有原路径/新路径或跳过原因；无静默丢弃，报告不含文件内容；`planImport` 对预检转换项透传 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/workspaces.test.mjs`、`tests/unit/paths.test.mjs`、`tests/unit/plan-import.test.mjs` |
+| I-29 | FR-8 / NFR-6.2 / DESIGN §4.6 | 一次性目标，目标旧会话与工作区文件均可被覆盖；分场景：a 正常导入；b 写会话文件时注入失败；c 覆盖旧会话/工作区前注入备份失败；d CLI `import` | 分别执行 Host `applyImport`/CLI `import` | a 会话先写 `<sessionRoot>/<projectKey>/.staging-<uuid>/<id>`，成功后目录级 rename，残留 `.staging-*` 目录数为 0；工作区文件写 `<target>.import-tmp-<uuid>` 后 rename，残留 `.import-tmp-*` 为 0；b/c 返回错误，暂存删除、被覆盖旧文件从备份恢复且最终字节等于导入前，无半成品会话或孤儿 `.staging-*`；旧目录迁移仅备份后移除；Host/CLI 共用 `applyImport` 路径与结果语义 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/apply-import.test.mjs`、`tests/unit/import-pack.test.mjs`、`tests/e2e/cli.test.mjs` |
+| I-30 | FR-12 / ADR-0022 / DESIGN §4.1 | 有效包与一次性目标；预览已生成且 `preview.packPath/targetRoot` 与当前输入一致；包与会话冲突数、附件已存在数可知；客户端 `importConflictMode==='overwrite'` | ① 调 `inspect` 后直接调 `planImport` 与 `importPack`；② 在 UI 点击「开始导入」，冲突 `>0` 弹出二次确认后点取消；再点确认 | ① 预览返回的 `targets/sessions/attachments` 与执行前同源计划逐项相等，附件已存在计数正确；② 取消时零 `importPack`/`task.start('import')` 调用、零磁盘写入；确认后只启动一次导入；预览阶段不写盘、不建目标目录 | Unit + E2E + CDP | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/e2e/client-render.test.mjs` |
+| I-31 | FR-7 / NFR-6.3 / DESIGN §8.2 | 可取消的导入任务；夹具含多个会话与工作区文件；`taskRegistry` 可用 | ① `task.start('import',…)` 并轮询；② 在已提交 1 个会话单元后、完成前调用 `task.cancel`；③ 取消后用相同参数重试 | ① 进度帧 `stage` 属于 `IMPORT_STAGES` 且按序推进，`'verify'`/`'preflight'`/`'register'` 等帧可观测；② 取消返回 `error.code === 'E_TASK_CANCELLED'`，未提交暂存被清、已提交会话保留且可重新加载；③ 重试成功且最终同 id 仅一份，不产生重复；不存在任务 id 返回 `E_TASK_NOT_FOUND` | Unit + E2E | All | ✅ 已就绪 — `tests/unit/task-registry.test.mjs`、`tests/e2e/cli.test.mjs` |
+| I-32 | FR-8 / FR-12 / DESIGN §4.9 | 一次性目标 `session.list`/存储标记表明会话 `sq` 由 SQLite 托管（`nonJsonlSessionIds` 含 `sq`）；包内同 id `sq` 与全新 `sn` | ① 预览冲突；② 默认 `skip` 导入；③ `overwrite` 导入 | ① `planImport` 预览项 `reason === 'sqlite-storage'` 且 `overwriteSupported === false`；② `sq.action === 'skip'`，目标不生成孤儿 JSONL 文件；③ 整包在写盘前以 `MoverError.code === 'E_PACK_INVALID'` 拒绝且文本含 SQLite 不可覆盖说明，`sq` 与 `sn` 均零写入；若包仅含 `sn` 无冲突则正常写 JSONL、`sn` 可读 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/commands.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-33 | FR-11 / DESIGN §9 / §5.5 | `rebuildSessionViaService` 可用；源会话 header 含 `origin:'side'`、`parentSession:'p'`、`agentPreset:'x'`、`isSeeded:true`、`delegationDepth:2`；`stat` 可返回元数据或失败 | ① 调用重建传 `input.parentSession='q'`；② 不传 `input.parentSession`；③ `stat()` 失败 | ① 新 header 的 `origin/parentSession/agentPreset/isSeeded/delegationDepth` 保留且 `parentSession === 'q'`（显式覆盖优先）；② `parentSession === 'p'`；③ `stat` 失败回落默认值且不抛错，源事件数与原会话一致，输出可被 `scanFrames` 解析；不改写源会话文件 | Unit | All | ✅ 已就绪 — `tests/unit/rebuild.test.mjs` |
+| I-34 | EQ-1 / FR-8 / DESIGN §4.2 / §6.2 / G-2 / G-5 | 目标根为空；包内同时含 1 条无 `workspaceKey` 会话与标题恰为 `"_ungrouped"` 的用户工作区 `ws-1` | 调用 `planImportTargets` 并执行导入 | `planImportTargets` 在 `reserved` 中已占用 `<targetRoot>/_ungrouped`；`ws-1` 目标项 `action === 'rename'`、`targetPath === <targetRoot>/_ungrouped (1)`；未分组会话 `header.cwd === resolve(targetRoot,'_ungrouped')` 且目录存在；`ws-1` 文件/会话落在 `_ungrouped (1)`，二者路径与归属完全隔离；`workspaceRegistry` 只登记 `_ungrouped (1)`，不含 `_ungrouped`；负向：用户同名工作区绝不被塞进 `_ungrouped`，未分组会话绝不被归到 `_ungrouped (1)` | Unit + E2E | All | 🆕 待新增（G-2 / G-5） — `tests/unit/plan-import.test.mjs` |
+| I-35 | EQ-1 / FR-8 / DESIGN §4.6 / G-5 | 目标 `<targetRoot>/My App` 已登记为工作区且含 `README.md` 内容 `local-edit`；包由 E-23 产出：`mode:'sessions'`、`workspaces[0].title='My App'`、`fileCount:0`、`sizeBytes:0`，会话 `workspaceKey` 指向该工作区且目标规划映射到 `<targetRoot>/My App` | 导入该包 | 目标工作区被复用/登记为同一路径且会话归入该工作区；`README.md` 内容仍为 `local-edit`（未被清空、覆盖或删除）；包内无 `files/*` 条目，恢复工作区文件步骤写入文件数 0；`dsh-pack-and-go-backup/<stamp>/workspaces/` 下不存在该工作区文件备份；结果成功且无文件覆盖计数；负向：`fileCount:0` 绝不触发删除/重建现有项目目录 | Unit + E2E | All | 🆕 待新增（G-5） — `tests/unit/workspaces.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| I-36 | EQ-1 / B-1 / FR-8 / FR-10 / FR-11 / DESIGN §6.3 / G-3 / G-5 | 一次性目标 `workspace.json` 初始：`pinnedSessionIds` 含 `s_keep_pin` 与 `s_skip_pin`、`archivedSessionIds` 含 `s_keep_arc`；上述无关会话均不在包内（`s_skip_pin` 除外）。包内：`s_new_pin (pinned:true)`、`s_new_arc (archived:true)`、`s_both (pinned:true,archived:true)`（目标无此 id）且归某工作区、`s_ow_clear`（目标既有且置顶；本次 overwrite，manifest `pinned:false,archived:false`）、`s_legacy`（缺 `pinned`/`archived` 字段）、`s_skip_pin`（目标既有，本次 skip，manifest `pinned:false`） | ① Host 导入（`sessionPolicy:'overwrite'`）；② 独立一次性夹具用 CLI `import --overwrite` 做同输入导入 | ① `s_new_pin ∈ pinnedSessionIds` 且 `∉ archivedSessionIds`；② `s_new_arc ∈ archivedSessionIds` 且 `∉ pinnedSessionIds`；③ `s_both ∈ archivedSessionIds` 且 `∉ pinnedSessionIds`（归档优先互斥），且 `s_both` 仍在所属 `workspace.sessionIds` 中；④ `s_ow_clear` 已从 `pinnedSessionIds` 移出且不在归档集合；⑤ `s_legacy` 不在两集合；⑥ `s_keep_pin`、`s_keep_arc`、`s_skip_pin` 的原成员关系逐项不变（尤其 `s_skip_pin` 仍置顶）；⑦ Host 与 CLI 的目标 `workspace.json` 两集合及工作区成员逐项相等；CLI 通过 `<file>.tmp-<pid>-<uuid>` 写完再 `rename` 原子替换，替换后目录中残留 `.tmp-*` 数为 0，失败或 skip 都不落半写状态；负向：仅 `W` 被改，无关/跳过集合绝不触碰 | Unit + E2E | All | 🆕 待新增（G-3 / G-5） — `tests/unit/register.test.mjs`、`tests/e2e/cli.test.mjs` |
+| I-37 | FR-7 / NFR-6.5 / DESIGN §4.1 / §8.4 / G-5 | 客户端测试夹具：`inspect` 为可控 Promise spy；记录其是否只读中央目录/`manifest.json`；`packPath`/`targetRoot` 可写；假时钟/定时器可推进；预置慢响应 A 与快响应 B | ① 修改 `packPath` 后 100 ms 内再改 `targetRoot`，推进 250 ms 以上；② 连续变更使 `inspect` 依次产生 A（慢）与 B（快），B 先返回后 A 才返回；③ 点击手动刷新按钮 | ① 250 ms 防抖窗口结束后仅触发 1 次 `inspect`，入参为最终 `(packPath,targetRoot)`；`inspect` 只读 ZIP 中央目录+manifest，不调用条目解压/内容读取；② 响应 A 到来时因 `seq !== reqSeq` 或键不匹配被丢弃，最终 UI 只渲染 B 的预览（摘要文案/状态来自 B，A 不覆盖 B）；③ 手动刷新按钮仍触发一次新 `inspect` 并更新预览；负向：过期响应不修改 UI 状态、不发起导入 | E2E + CDP | All | 🆕 待新增（G-5） — `tests/e2e/client-render.test.mjs` |
+| I-38 | FR-11 / ADR-0022 / DESIGN §4.5 / §8.4 / G-5 | 客户端夹具：`importConflictMode === 'overwrite'`；`task.start`/`importPack` 为 spy；`inspect` 返回冲突数可设；① `preview === null`；② 刚修改 `targetRoot` 使已有 `preview.targetRoot` 过期；③ 有效预览且冲突数 >0，二次确认框可点取消/确认；④ 有效预览且冲突数 ===0 | 在①~④直接点击「开始导入」 | ① 与② 前端必须先 `await inspect` 取得当前 `(packPath,targetRoot)` 有效预览，绝不在 `preview` 无效时直接调用 `task.start('import')` 或 `importPack`；刷新后若冲突数 >0 必须弹出二次确认；③ 点取消后 `task.start('import')` 调用次数为 0、目标/备份/附件零写入；点确认后才调用一次；④ 冲突数 ===0 时无需弹确认，`await inspect` 后发起一次导入；负向：任何场景下 overwrite 不能绕过确认直接写盘 | E2E + CDP | All | 🆕 待新增（G-5） — `tests/e2e/client-render.test.mjs` |
+| I-39 | FR-7 / FR-12 / DESIGN §4.1 / §4.2 / G-5 | 客户端/预览夹具：目标已登记同名不同路径工作区 `"Proj"`；`<targetRoot>/Proj` 为非空未登记目录；包内工作区标题 `Proj` 需物理落点顺延；另含 2 条无 `workspaceKey` 会话 | 生成预览与导入结果并渲染 | 预览与结果均同时列示：计划侧栏标题 `Proj（导入 1）`（全角括号）与物理目录 `<targetRoot>/Proj (1)`（半角空格加 `(1)`），二者同屏且一一对应；未分组单独一行逐字为 `未归入工作区 → <targetRoot>/_ungrouped（2 个对话，不创建侧栏工作区）`；该行不列入工作区标题/数量，不把 `_ungrouped` 当作已登记工作区；物理路径在两项中均以 `targetRoot` 解析后的规范绝对路径显示 | E2E + CDP | All | 🆕 待新增（G-5） — `tests/e2e/client-render.test.mjs` |
+| I-40 | EQ-2 / EQ-3 / FR-14 / DESIGN §5.2 / G-4 | 多帧会话夹具：含全部可改写目标事件 `R-1`/`R-4`/`R-5`/`L-1`/`R-6`/`R-7`/`L-2~L-4`，以及含特殊 JSON 键序/空白/源机路径文本的 `V-1~V-4` 对话事件与 `plugin:*` 未知事件；原始 Buffer 与逐帧解压后的原始 UTF-8 行切片可对照；对 `scanFrames` 计数 spy | 调用 `rebindSessionBuffer(buffer, options)`，并对「无需改写」夹具调用一次；再分别调用五个既有导出函数 | ① 整次调用仅 1 次 `scanFrames`，单趟扫描内完成全部目标改写，输出帧继承输入 checksum 标志，输出解回帧数/事件行数与原会话相等；② 所有未命中改写的事件行在解压后与原始 UTF-8 行切片逐字节全等（含 `V-1~V-4`、`plugin:*`、工具输出/推理文本中的源路径文字）；③ 无需任何改写时返回同一个原 `Buffer` 引用（`===`），零拷贝、无重压、无新帧；④ 既有 `rewriteSessionHeader(buffer, patch)`、`rewriteSessionCwd(buffer, newCwd)`、`rewriteSessionWorkingDirectories(buffer, input)`、`rewriteSessionFileReferences(buffer, input)`、`normalizeSessionAgentState(buffer, input)` 以原签名调用全部通过且语义不变；负向：`VERBATIM` 行一字节不得改变 | Unit | All | 🆕 待新增（G-4） — `tests/unit/session-rewrite.test.mjs` |
+| R-01 | FR-14 / DESIGN §5.3 / §5.5 | 一次性 `DSH_HOME`；已导入会话含失效绝对路径的 `deliverables/presented` 与 `tool` 结果 `meta.cwd`；`DSH_HOME` 内目标工作区文件存在；CLI `repair` 可用 | ① `repair --dry-run`；② 真实 `repair` | ① 零文件写入、零 `.bak-*` 生成；② 写前生成同目录 `.bak-<stamp>` 备份；按最长存在后缀把失效路径重定位到当前工作区，`meta.cwd` 置为会话当前 `cwd`；输出列出修复项；会话头与无关事件字节不变；备份可回滚 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/session-rewrite.test.mjs`、`tests/e2e/cli.test.mjs` |
+| R-02 | FR-14 / DESIGN §5.4 | 同平台一次性 `DSH_HOME`；会话含 `permission/preset:'auto'`、`sandbox/mode:'danger-full-access'`、`approval/policy:'never'`；CLI `repair` 可用 | 执行 `repair`（可先 `--dry-run`） | 备份生成后事件值归一为 `'workspace-write'`/`'workspace-write'`/`'ask'`；修复后会话可被 `scanFrames` 读出、事件数不变、真实宿主可恢复；无关事件与历史正文逐字节不变 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/session-rewrite.test.mjs`、`tests/e2e/cli.test.mjs` |
+| R-03 | EQ-3 / L-1~L-4 / FR-8 / DESIGN §5.3 / §5.4 / G-1 | 同一平台、同一一次性 `DSH_HOME`（本机原地修复夹具）：会话 `cwd` 指向本机已有工作区，事件含 `permission/preset:'auto'` 三件套与 `workspace-root/change.data.host` 非空；CLI `repair` 可用 | ① `dsh-pack-and-go repair --dry-run`；② 真实 `repair` | ① 退出码 0，零文件写入，目录内 `.bak-*` 文件数为 0，stdout 列出待修复项；② 生成至少一个 `.bak-<stamp>` 备份文件；失效 `data.cwd` 被修正为当前会话可解析的目标目录；`permission/preset:'workspace-write'`、`sandbox/mode:'workspace-write'`、`approval/policy:'ask'`；**本机原地修复保留 `data.host`**（`data.host` 等于修复前的非空值，不被剥离——与导入/LOCALIZE_ENV 不同）；修复后事件帧数/行数不变、历史正文逐字节不变 | Unit + E2E | All | 🆕 待新增（G-1） — `tests/e2e/cli.test.mjs` |
+
+## 3. 跨平台专项、3×3 权限矩阵与 CI 发布闸门（P-01 ~ P-16 + §3.1，对齐 DESIGN.md §7）
+
+| ID | 规格锚点 | 前置条件（Given） | 触发动作（When） | 可证伪预期判据（Then） | 执行层级 | 目标平台 | 现行状态与测试载体（0.4.0） |
+|---|---|---|---|---|---|---|---|
+| P-01 | EQ-4 / FR-9 / DESIGN §7.1 | 一次性 `DSH_HOME`；源包由 `win32` 平台导出，会话 `header.cwd` 与 `workspace-root/change` 的 `cwd` 为 Windows 绝对路径（含 `C:\\`、反斜杠），工作区标题 `demo`；目标 `<targetRoot>` 在 POSIX | 导入包到 `<targetRoot>` 并读取目标会话 | `isAbsolute(header.cwd) === true`；`header.cwd` 不再是源 Windows 路径，等于目标平台规则下 `join(targetRoot,'demo')` 的规范路径；该目录 `stat.isDirectory() === true`；事件中两类 cwd 均映射到同一目标工作区，`data.host === undefined`；ZIP 中各文件能按映射路径落盘成功 | E2E | POSIX (linux/darwin) | ✅ 已就绪 — `tests/e2e/cross-platform.test.mjs` |
+| P-02 | EQ-4 / FR-9 / DESIGN §7.1 | 源包由 POSIX 导出，文件名含 Windows 非法字符 `:`/`?`/`*`（如 `a:b.txt`），工作区标题含空格；目标为一次性 `win32` `<targetRoot>` | 导入包到 win32 目标 | 导入 `kind:'success'`；目标不存在原名文件，存在安全重命名后的文件且内容 SHA-256 与包内对应条目一致；`conversions` 含对应 `renamed` 记录并给出原路径；预检报告对同输入列出风险，零文件被静默丢弃 | E2E | Win32 | ✅ 已就绪 — `tests/e2e/cross-platform.test.mjs` |
+| P-03 | FR-9 / NFR-3 / DESIGN §7.1 | 工作区含 Windows 风险名、长路径、符号链接、大小写冲突夹具 | 对 `targetPlatform:'win32'` 调 `preflightWorkspace` 并 `JSON.parse(JSON.stringify(report))` | 返回报告可序列化；顶层含 `risks`/`summary`/`platform` 等稳定字段，`summary` 计数等于 `risks` 各 kind 分组数之和；逐项列出路径、原因与建议；不存在的目录/非法平台抛 `MoverError.code === 'E_PREFLIGHT_INVALID'`；预检本身不修改磁盘 | Unit + E2E | All | ✅ 已就绪 — `tests/unit/preflight.test.mjs`、`tests/e2e/cross-platform.test.mjs` |
+| P-04a | FR-4 / EQ-4 / DESIGN §7.1 | 工作区（win32，已启用符号链接权限）：文件链接 `file-link -> real.txt`、目录链接 `dir-link -> sub`、指向外部的链接、悬空链接 | 扫描并导出，再导入 | 文件链接按解引用普通文件入包（内容等于 `real.txt`），目录链接按规则跳过并记入 `conversions`/`skipped`，悬空链接跳过并记记录，越界链接 `symlink-outside` 不入包；结果含解引用/跳过计数；目标无 symlink 类型条目（或按平台重建为常规文件）；源符号链接自身未被修改 | Unit | Symlink-Capable (POSIX / win32-devmode) | ✅ 已就绪 — `tests/unit/scan.test.mjs` |
+| P-04b | FR-4 / EQ-4 / DESIGN §7.1 | POSIX 一次性工作区含四类链接夹具（同 P-04a） | 扫描、导出并导入到一次性目标 | 与 P-04a 相同判据在 Linux/macOS 真机成立；文件链接解引用内容一致，目录链接与悬空链接跳过并报告，越界链接不入包且 `symlink-outside` 记录；`fileCount` 只计常规文件+解引用文件；导出/导入前后源链接 `lstat().isSymbolicLink() === true` 未变 | Unit + E2E | Symlink-Capable (POSIX / win32-devmode) | ✅ 已就绪 — `tests/unit/scan.test.mjs`、`tests/e2e/cross-platform.test.mjs` |
+| P-05a | EQ-4 / FR-9 / DESIGN §7.3 | POSIX 目标；源包含脚本 `run.sh` 源 mode `0o755`（POSIX 导出） | 导入后 `stat` 目标脚本并读 `modes` | `(stat.mode & 0o7777) === 0o0755`；`modes.applied >= 1`、`modes.failed === 0`；可执行位来自包内源权限而非 Shebang 推断（`modes.inferredExec === 0`）；同工作区无关普通文件 `0o644` 不被改 | Unit + E2E | POSIX (linux/darwin) | ✅ 已就绪 — `tests/unit/workspaces.test.mjs` |
+| P-05b | EQ-4 / FR-9 / §6.4.3 / DESIGN §7.3 / G-6 | 一次性 win32 目标；包内含带 exec 位文件（如源 `0755`）、受限权限文件（如源 `0600`/`0444`）、带特权位条目、普通文件与目录；对 `fs.chmod`/`chmod` 注入 spy | 导入该包（任意源平台 → win32） | 对目标路径的 `chmod` 调用次数为 0；所有带 exec 位或受限权限位的 POSIX 条目在 `modes.ignoredOnWin32` 中聚合递增，其值等于条目数（如 4），不逐文件刷屏；结果/报告只输出**一行汇总**（如 `Windows 目标忽略 N 项 POSIX 权限（已记录）`），含计数 N，不含 N 行逐文件告警；`modes.strippedSpecialBits === 0`、`modes.failed === 0`；普通文件与目录正常落盘；特权位计入 `ignoredOnWin32` 不重复计入剥离计数 | Unit + E2E | Win32 | ⏳ 待修订（G-6） — `tests/unit/workspaces.test.mjs` |
+| P-05c | EQ-4 / FR-9 / §6.4.3 / DESIGN §7.3 / G-6 | 一次性 POSIX 目标；源包由 POSIX 导出：文件 `f600` mode `0600`、`f644` mode `0644`、`f755` mode `0755`；脚本 `script644` mode `0644` 且首行 `#!/bin/sh`；另有文件分别带 `0o4755`(04000)、`0o2755`(02000)、`0o1755`(01000) 特权位 | 导入并逐项 `stat` 与读 `modes`/`conversions` | `f600` 精确 `0o600`、`f644` 精确 `0o644`、`f755` 精确 `0o755`（`mode & 0o7777` 全等）；`script644` 精确 `0o644`（**绝不做 Shebang 推断**，`modes.inferredExec === 0`）；3 个带特权位文件最终 `mode & 0o7000 === 0` 且基础 9 位保留（`0o755`），`modes.strippedSpecialBits === 3`；`conversions` 逐项记录剥离与权限恢复；`modes.failed === 0`；源文件字节不变 | Unit + E2E | POSIX (linux/darwin) | ⏳ 待修订（G-6） — `tests/unit/workspaces.test.mjs` |
+| P-05d | EQ-4 / FR-9 / DESIGN §7.3 | 一次性 POSIX 目标；源包含目录 `d700`/`d755`/`d500`（各含子文件，源 mode 分别为 `0700`/`0755`/`0500`）、带 `0o4700` 的目录；另备由 `win32` 源导出的目录条目（含合成 mode）与 win32 目标夹具 | ① POSIX→POSIX 导入并 `stat` 各目录与子文件；② win32 源→POSIX 导入；③ 任意源→win32 导入 | ① 目标目录最终 `mode & 0o7777` 精确为 `0o700`/`0o755`/`0o500`；子文件全部写入成功（写入期间对缺 owner 写权限目录临时补权限、写完深→浅恢复，无 `EACCES`）；目录 setuid/setgid/sticky 位不恢复，计入 `modes.strippedSpecialBits` 或目录剥离计数；② win32 源目录不按包内合成 mode 恢复、不造成目录不可写，目录可正常使用（仅目标原目录低 9 位恢复，见 P-15）；③ win32 目标不调用 `chmod`、不报权限失败，`modes.ignoredOnWin32` 聚合记录目录权限忽略 | Unit + E2E | POSIX (linux/darwin) + Win32 | ✅ 已就绪 — `tests/unit/workspaces.test.mjs` |
+| P-06a | EQ-4 / FR-9 / DESIGN §7.1 | win32 目标；由合成 ZIP/POSIX 源提供包含 `CON`、`aux.txt`、路径总长 > 240 的条目 | 预检并导入到一次性 win32 目录 | 预检 `risks` 同时含保留名/非法名/路径过长风险及建议；导入结果成功或按规则拒绝超长项：`CON`/`aux.txt` 被安全重命名并落盘（内容一致），超长项被跳过并在 `conversions` 记 `path-too-long`，不出现截断覆盖；零静默丢弃 | Unit + E2E | Win32 | ✅ 已就绪 — `tests/unit/preflight.test.mjs`、`tests/e2e/cross-platform.test.mjs` |
+| P-06b | EQ-4 / FR-9 / DESIGN §7.1 | macOS APFS（大小写不敏感）临时工作区含 `A.txt` 与 `a.txt` 两个不同 inode/内容；`preflightWorkspace` 以 darwin 规则运行 | 探测大小写冲突并导入到一次性 APFS 目标 | `detectCaseCollisions` 报冲突组数为 1/该对文件，`preflight` 对 `targetPlatform:'darwin'` 给出 `case-collision` 风险；导入对目录分组重命名其中一个为 `A (1).txt`（或等价 `(n)`）后两者均落盘，内容各自等于源，无互相覆盖；`conversions` 含对应记录 | Unit + E2E | Case-Insensitive (win32/darwin-APFS) | ✅ 已就绪 — `tests/unit/preflight.test.mjs`、`tests/unit/workspaces.test.mjs` |
+| P-06c | EQ-4 / FR-9 / DESIGN §7.1 | Linux ext4 临时工作区含 `A.txt` 与 `a.txt` 两个不同文件（阳性对照 darwin 报 2 冲突）；以 linux 规则运行预检 | 探测并导入 | Linux 下 `preflight` 的 `case-collision` 风险数为 0；两文件按原名同时落盘且内容各自正确；作为对照 `darwin` 规则同夹具返回 2 条冲突/冲突组（测试断言两者差值）；`conversions` 不含误报的大小写重命名；不静默覆盖其中任一文件 | Unit + E2E | Case-Sensitive (linux-ext4) | ✅ 已就绪 — `tests/unit/preflight.test.mjs` |
+| P-07 | EQ-1 / EQ-4 / NFR-3 | 一次性工作区路径含中文与空格（如 `项目 空格/中文 文件.txt`），内容为 UTF-8 中文；会话标题/工作区标题同为中文 | 导出全部工作区并导入目标，再列出/预览 | 包与 manifest 内路径为 UTF-8，条目可读；导入后目标目录与文件名逐字等于源相对路径；文件内容 SHA-256 一致；结果/预览中文标题无乱码、无 U+FFFD；`listZip`/`scanFrames` 均成功；源未变 | Unit + E2E | All | ✅ 已就绪 — `tests/e2e/cross-platform.test.mjs`、`tests/unit/workspaces.test.mjs` |
+| P-08 | NFR-6.6 / EQ-1 / DESIGN §3.4 / §8.4 | 一次性真实 DSH 实例；Web UI 明/暗主题与中文/英文 locale 可切换；`screenshots.json` 清单 | 人工逐页检查：导出页、导入预览/确认、结果页、错误态，在两种主题与两种语言下 | 人工记录必须回答：文字与背景对比清晰可读、选中/禁用/警告状态可辨、中文与英文文案无截断/重叠/溢出、主题切换后控件配色跟随且不残留低对比硬编码色；每项附截图路径与结论；任何一项不满足即登记缺陷，不得以「通过」放行；自动化仅校验清单与入口存在，不替代人工确认 | Manual-Visual | All | 👁️ 人工基线 |
+| P-09 | EQ-3 / R-4 / R-5 / L-1 / DESIGN §5.3 / §5.4 / G-1 | 一次性 `DSH_HOME`；会话事件含旧 `working-directory/change`：`data.cwd` 分别位于源工作区内子路径与源工作区外路径；源/目标同为 `win32`（或同 OS）但目标目录不同，另备跨 OS 夹具；再备原生同目录且无 `data.host`/无 `auto` 对照会话 | 导入到不同目录的目标并读取目标事件；对照会话在同目录原生导入 | 换目录/跨实例/跨平台导入后，源根内 `data.cwd` 映射到目标工作区下对应绝对路径（如 `<targetRoot>/<ws>/<子路径>`），不再等于源绝对路径；源根外 cwd 回落为目标根下规范路径；目标 `header.cwd` 与目录真实存在；原生同目录且无 `data.host`/无 `auto` 时事件 Buffer 与源逐字节全等（零改写）；源文件不变；仅修改结构化 `data.cwd`，不改历史正文文本 | Unit + E2E | All | ⏳ 待修订（G-1） — `tests/unit/session-rewrite.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| P-10 | EQ-3 / R-4 / R-5 / L-1 / DESIGN §5.3 / §5.4 / G-1 | 一次性源/目标；会话含 `workspace-root/change`：`data.cwd` 指向源工作区、`data.host` 非空；① 跨平台；② 同平台换目录/跨 `DSH_HOME` 实例；③ 原生同目录且 `data.cwd === targetCwd`、无 `data.host`、无 `auto` | ①② 经导入 `LOCALIZE_ENV` 写入目标；③ 原生同目录导入作对照 | ①② `data.cwd` 被改写为目标工作区规范路径，`data.host === undefined`（字段不再存在/结构扫描无源 host 残留），事件投影 success；`audit-runtime-home` 结构化扫描无 canary/host 残留；③ 全事件 Buffer 与源逐字节全等、无重压（`===` 或长度/字节对比）；仅命中改写的事件帧变化，其它帧/`VERBATIM` 行不变；除目标事件外无关会话字节不变；`repair` 原地保留 `data.host` 的例外由 R-03 单独断言 | Unit + E2E | All | ⏳ 待修订（G-1） — `tests/unit/session-rewrite.test.mjs`、`tests/unit/import-pack.test.mjs` |
+| P-11 | EQ-4 / FR-9 / DESIGN §7.3 / G-6 | 一次性 POSIX 目标；源包来源为 `win32`（或 `source.platform` 缺失的未知源）：① 普通无 exec 位文件源 mode `0o100666`；② 带 exec 位文件源 mode `0o100777`；③ 带 setuid 位文件（如 `0o104755`）；另用 `fs.chmod` spy 记录普通文件的调用 | 导入并 `stat` 目标文件 | ② 目标 `(stat.mode & 0o7777) === 0o0755`，且 `(stat.mode & 0o022) === 0`（**绝非 `0o777`**，也不带 `0o100000` 文件类型位进低 12 位比较）；① 不对普通无 exec 文件调用 `chmod`，其最终 mode 为 `0o666 & ~process.umask()`（保留目标进程 umask，典型 `0o644`），`modes.inferredExec === 0`；③ 特权位不保留，基础位 `0o755`，`modes.strippedSpecialBits` 递增 1；`modes.applied` 计入 ② 的 2 次权限施加（exec+特权位场景），`modes.failed === 0`；无文件内容改变 | Unit + E2E | POSIX (linux/darwin) | 🆕 待新增（G-6） — `tests/unit/workspaces.test.mjs` |
+| P-12 | EQ-4 / FR-9 / DESIGN §7.2 / §7.3 / G-6 | 一次性 POSIX 目标；源包来源 `win32` 或未知源；三个源条目均无 exec 位（mode `0o100666`）：`a.sh` 首行 `#!/bin/sh`、`b.sh` 首行 `#!/usr/bin/env bash`、`c.py` 首行 `#! /usr/bin/python3`；另有一个 `plain.txt` 无 `#!` | 导入并 `stat`、读结果 `modes` 与 `conversions` | 三个脚本 `(stat.mode & 0o7777) === 0o0755`；`plain.txt` 保持 `0o666 & ~umask`；`modes.applied >= 3` 且 `modes.inferredExec === 3`；`conversions` 恰含 3 条 `kind === 'inferred-shebang-exec'`，每条有 `from`/`to`/`mode:'0755'` 与对应相对路径；`modes.failed === 0`；文件内容逐字节不变（不落临时文件改写内容） | Unit + E2E | POSIX (linux/darwin) | 🆕 待新增（G-6） — `tests/unit/workspaces.test.mjs` |
+| P-13 | EQ-4 / FR-9 / DESIGN §7.2 / G-6 | 一次性 POSIX 目标；`win32` 源包内五个无 exec 位（`0o100666`）文件分别含负向样本：① 长度 `< 4`（如 `#!a`）；② 首行或前 128 字节含 `0x00` NUL；③ `#!` 后无 `/`（如 `#!sh` 或 `#! /` 缺解释器）；④ `#! /` 后缺非空白解释器路径字符；⑤ 前导空格或 UTF-8 BOM 后跟 `#!`；另有一个合法 `#!/bin/sh` 作阳性对照 | 直接调用 `hasValidShebang(buffer)`；再导入包并 `stat` | 五类负向输入全部 `hasValidShebang(buffer) === false`；阳性对照返回 `true`；导入后负向五文件均不赋 `0o755`（保持 `0o666 & ~umask`），`modes.inferredExec === 0`（若仅导入负向夹具；阳性单独断言 1）；`conversions` 无对应 `inferred-shebang-exec`；判定不落临时文件、最多只读前 128 字节；负向文件内容不变 | Unit + E2E | POSIX (linux/darwin) | 🆕 待新增（G-6） — `tests/unit/workspaces.test.mjs` |
+| P-14 | EQ-4 / FR-9 / DESIGN §7.3 / G-6 | 一次性目标已有只读文件：POSIX 下 `.git/objects/aa/obj` mode `0o444` 旧内容 `OLD`（目标工作区可写）；win32 下同名同路径文件设 `FILE_ATTRIBUTE_READONLY` 旧内容 `OLD`；包内同相对路径新内容 `NEW` | 二次导入覆盖该文件（`workspace:'merge'`），读取备份、目标内容与最终属性 | 先 `copyFile` 把旧文件备份到 `dsh-pack-and-go-backup/<stamp>/workspaces/...`（备份字节为 `OLD`）；写前解锁：POSIX 目标临时 `0o600`、Win32 `chmod(target,0o666)` 清只读属性；覆写后目标内容为 `NEW`，全程不抛 `EACCES`/`EPERM`；最终 POSIX→POSIX 恢复 `0o444`，win32/未知源→POSIX 按矩阵施加最终 mode（普通默认 `0o666&~umask`，若包内带 exec 则 `0o755`）；Win32 目标保持清除只读后的默认属性不还原只读；无关文件权限与内容不变 | Unit + E2E | All | 🆕 待新增（G-6） — `tests/unit/workspaces.test.mjs` |
+| P-15 | EQ-4 / FR-9 / DESIGN §7.3 / G-6 | 一次性 POSIX 目标：`<targetRoot>/proj` 已存在为工作区且父目录 `proj/locked` 为 `0o500` 或 `0o555`（缺 owner 写权限），内有旧文件；源包含同目录条目：① `POSIX→POSIX` 包内目录 entry mode `0o555`；② `win32/未知源→POSIX` 包内目录条目为 libuv 合成 `0o766`（无 owner/other x 位）；目标原 `locked` mode 分设 `0o500`、`0o555` | 二次导入合并进该现有工作区，写入子文件并 `stat` 目录最终 mode | 写前对 `<targetRoot>` 内缺 owner `rwx` 的已存在祖先目录（含 `locked`）临时补 `0o700`（`(st.mode & 0o700) === 0o700`），子文件写入成功无 `EACCES`；写完后深→浅恢复：① `POSIX→POSIX` 按包内目录 entry mode 精确恢复为 `0o555`（`mode & 0o7777 === 0o555`）；② `win32/未知源→POSIX` **仅恢复目标原目录 `st.mode & 0o777`**（原 `0o500` 的恢复 `0o500`，原 `0o555` 的恢复 `0o555`），绝不采信/施加包内合成无 x 位的 `0o766`，不得留下不可遍历目录或 `0o766`；`modes.dirsFailed === 0`；新创建目录则按该矩阵创建（不扭曲已有目录） | Unit + E2E | POSIX (linux/darwin) | 🆕 待新增（G-6） — `tests/unit/workspaces.test.mjs` |
+| P-16 | EQ-4 / FR-9 / §6.4.3 / DESIGN §7.3 / G-6 | 一次性 POSIX 目标；导入工作区含 2 个文件与 2 个需恢复权限的目录；对 `fs.chmod` 注入定向失败（文件第 1 次抛 `EPERM`、目录恢复第 1 次抛 `EPERM`），其余成功；包来源覆盖 POSIX 与 win32 源（win→POSIX 的 Shebang/exec 权限施加同样注入） | 执行导入并检查结果、文件与 `modes` | 导入不中止且最终 `kind:'success'`；受影响文件仍按最终字节落盘（内容断言），全部目录可访问；`modes.failed` 精确等于文件 `chmod` 失败次数（至少 1），`modes.dirsFailed` 精确等于目录恢复失败次数（至少 1）；`warnings[]` 或结果警告列表包含对应失败文件的相对路径与目录相对路径（可定位），不静默吞掉；成功条目计数不含失败项；重试不重复写入内容，源/无关文件不变；不因 `EPERM` 抛未捕获异常 | Unit + E2E | POSIX (linux/darwin) | 🆕 待新增（G-6） — `tests/unit/workspaces.test.mjs` |
+
+### 3.1 跨平台 CI 与上游契约巡检（发布闸门）
+
+对齐 [.github/workflows/cross-platform.yml](../.github/workflows/cross-platform.yml) 与 [.github/workflows/upstream-watch.yml](../.github/workflows/upstream-watch.yml)。
+
+1. **`cross-platform.yml` 发布闸门**：
+   - `test` job 为 4 组矩阵：Ubuntu Node `24.22.3`、Ubuntu Node `26.x`、macOS Node `24.22.3`、Windows Node `24.22.3`；依次运行 `npm run check`、`tests/unit`、`tests/e2e`、`tests/compat`（Node 24 glob 加引号、`--experimental-test-isolation=none`），然后 `scripts/ci/cross-pack-fixture.mjs --out-dir <runner.temp>/ci-pack-out --label <linux|win32>` 生成 `.tgz` 与 `fixture-<label>.dshpack` 交付态工件并上传 `cross-fixture-linux`/`cross-fixture-win32`。
+   - `host-boot` job 依赖 `test`，Ubuntu 消费 `win32` 包、Windows 消费 `linux` 包，Node `24.22.3`；全局安装 `pnpm@11` 与 `@deepseek-ai/dsh@0.3.0-rc.4`，把异平台工件解到 `${{ runner.temp }}/ci-foreign`，执行 `node scripts/ci/run-host-boot.mjs --tgz <ci-foreign> --pack <ci-foreign>/fixture-<consume_label>.dshpack --expect-source-platform <consume_label> --log-dir <runner.temp>/host-boot-logs`。脚本在一次性 `DSH_HOME` 安装 `.tgz` 并完成交叉导入与 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD`，同时自动执行防线②（源绑定金丝雀）与防线③（落盘文件差集），写 `<log-dir>/runtime-audit.json` 并断言 `ok === true`。
+   - 发布前硬判据：4 组 `test` 全绿 + 双平台 `host-boot` 全绿；宿主加载返回 `formatStatus:"current"`、`hasProjections:true`、`agentAvailable:true`；磁盘事件源路径已本地化且 `data.host` 剥离；`runtime-audit.json` 中 `ok:true`、`residueCount:0`、`unclassifiedFiles:[]`、`exemptedGaps:[]`；金丝雀 `verbatimCanary.found === true`；工件 `host-boot-logs-ubuntu`/`host-boot-logs-windows` 必须上传（含 `boot.log`、`selftest.log`、`plugin-add.log`、`dump.log`）。已知限制：CI 仅 headless，视觉观感由 `P-08` 人工基线承担。
+2. **`upstream-watch.yml` 上游巡检**：cron `0 2 * * 1` 与 `workflow_dispatch`（`target` 默认 `auto`），Ubuntu Node `24.22.3`。分别执行：
+   - `check-upstream --target "$TARGET"` → `upstream-report.json`（日志 `upstream-check.log`），退出码 `code`；
+   - `audit-context --target "$TARGET"` → `upstream-context-audit.json`（日志 `upstream-context-audit.log`），退出码 `audit`。
+   - 退出码语义与分流：`0` = 无变化/上下文差集为空；`1` = 上游有变化/检出未归类或漂移载体；`2` = 错误/安全门禁/参数失败。`code === 1` 且 `audit === 0` → **轨道 α**（实现契约适配，按 `UPSTREAM-COMPAT.md` 处理）；`audit === 1` → **轨道 β**（上下文结构演进，走 SPEC §7.4 五步闭环）；任意一个为 `2` 或非 `0/1` → workflow 以退出码 `2` 失败并 `::error::` 提示；`code === 1` 且 `audit === 1` 时先按 α 复核再走 β 并输出 warning；均为 `0` 时打印「上游 DSH 与当前基线无契约变化，上下文载体全集差集为空。」。四个报告工件 `upstream-check-report` 无论成败均上传。
+3. **本地等价复跑（POSIX Bash）**：
 
 ```bash
+set -euo pipefail
 npm run check
-node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"
-node scripts/ci/cross-pack-fixture.mjs --out-dir /tmp/ci-pack-out --label local --same-platform
-node scripts/ci/run-host-boot.mjs --tgz /tmp/ci-pack-out --pack /tmp/ci-pack-out/fixture-local.dshpack --expect-source-platform local --log-dir /tmp/host-boot-logs
+node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs"
+node --test --experimental-test-isolation=none "tests/e2e/**/*.test.mjs"
+node --test --experimental-test-isolation=none "tests/compat/**/*.test.mjs"
+DSH_COMPAT_NETWORK=1 node --test --experimental-test-isolation=none "tests/compat/**/*.test.mjs"
+TMP_ROOT=$(mktemp -d /tmp/dsh-pack-and-go-e2e-XXXXXX)
+printf 'dsh-e2e\n' > "$TMP_ROOT/.dsh-e2e-marker"
+node scripts/ci/cross-pack-fixture.mjs --out-dir "$TMP_ROOT/ci-pack-out" --label local --same-platform
+node scripts/ci/run-host-boot.mjs --tgz "$TMP_ROOT/ci-pack-out" --pack "$TMP_ROOT/ci-pack-out/fixture-local.dshpack" --expect-source-platform local --log-dir "$TMP_ROOT/host-boot-logs"
+node scripts/compat/audit-context.mjs --spec-only
+node scripts/compat/audit-context.mjs --target 0.3.0-rc.4
 ```
 
-**已知限制**：CI 只覆盖 headless 行为（命令注册、exec 路由、目录读取、CLI 往返），
-界面观感（进度条、估算 loading、覆盖二次确认）仍需在真机点开确认。
+4. **本地等价复跑（Windows PowerShell 5.1，严禁 `&&`、`||` 与 `/tmp`）**：
 
-## 4. 覆盖矩阵（决策树节点 → 用例）
+```powershell
+$ErrorActionPreference = 'Stop'
+npm run check
+if ($LASTEXITCODE -ne 0) { throw "npm run check failed: $LASTEXITCODE" }
+node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs"
+if ($LASTEXITCODE -ne 0) { throw "unit tests failed: $LASTEXITCODE" }
+node --test --experimental-test-isolation=none "tests/e2e/**/*.test.mjs"
+if ($LASTEXITCODE -ne 0) { throw "e2e tests failed: $LASTEXITCODE" }
+node --test --experimental-test-isolation=none "tests/compat/**/*.test.mjs"
+if ($LASTEXITCODE -ne 0) { throw "compat tests failed: $LASTEXITCODE" }
+$env:DSH_COMPAT_NETWORK = '1'
+node --test --experimental-test-isolation=none "tests/compat/**/*.test.mjs"
+if ($LASTEXITCODE -ne 0) { throw "network compat tests failed: $LASTEXITCODE" }
+$tmpRoot = Join-Path $env:TEMP ('dsh-pack-and-go-e2e-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmpRoot | Out-Null
+Set-Content -LiteralPath (Join-Path $tmpRoot '.dsh-e2e-marker') -Value 'dsh-e2e'
+node scripts/ci/cross-pack-fixture.mjs --out-dir (Join-Path $tmpRoot 'ci-pack-out') --label local --same-platform
+if ($LASTEXITCODE -ne 0) { throw "cross-pack-fixture failed: $LASTEXITCODE" }
+node scripts/ci/run-host-boot.mjs --tgz (Join-Path $tmpRoot 'ci-pack-out') --pack (Join-Path $tmpRoot 'ci-pack-out\fixture-local.dshpack') --expect-source-platform local --log-dir (Join-Path $tmpRoot 'host-boot-logs')
+if ($LASTEXITCODE -ne 0) { throw "run-host-boot failed: $LASTEXITCODE" }
+node scripts/compat/audit-context.mjs --spec-only
+if ($LASTEXITCODE -ne 0) { throw "audit-context --spec-only failed: $LASTEXITCODE" }
+node scripts/compat/audit-context.mjs --target 0.3.0-rc.4
+if ($LASTEXITCODE -ne 0) { throw "audit-context --target failed: $LASTEXITCODE" }
+```
 
-| 决策树节点 | 用例 |
-|---|---|
-| 导出：模式（对话+工作区 / 仅工作区） | E-01、E-02、E-03 |
-| 导出：目标解析/校验/清理 | E-04、E-05、E-06、E-14 |
-| 导出：会话集合/fork | E-07 |
-| 导出：排除/预检/附件/符号链接/压缩 | E-08、E-09、E-10、E-11、E-12 |
-| 导出：结果与平台差异 | E-13、E-15、P-01、P-02 |
-| 导出：扫描失败/越界链接/机器名/进度取消（v1.8–v1.9） | E-16、E-17、E-18、E-19 |
-| 导出：SQLite 边界/谱系 fork/客户端置灰（v1.10） | E-20、E-21、E-22 |
-| 导入：输入/包格式/中央目录与上限 | I-01、I-02、I-20、I-21、I-26 |
-| 导入：目标目录 | I-03、I-04 |
-| 导入：工作区落点与四步判据（新建/复用/序号/空目录/空工作区/文件） | I-05、I-06、I-07、I-08、I-09、I-27 |
-| 导入：路径净化/大小写/长路径/原子提交（v1.8） | I-28、I-29 |
-| 导入：会话冲突（跳过/覆盖/迁移/未知 cwd/纯对话/父子） | I-10、I-11、I-12、I-13、I-14 |
-| 导入：附件与附件冲突 | I-15、I-16、I-30 |
-| 导入：登记/归组/激活/双记账 | I-17、I-18、I-22 |
-| 导入：结果提示/预览同源/进度取消 | I-19、I-23、I-30、I-31 |
-| 导入：SQLite 边界/重建谱系（v1.10） | I-32、I-33 |
-| 导入：文件引用路径/repair | I-24、R-01 |
-| 导入：权限预设/repair | I-25、R-02 |
-| 跨平台与平台分化 | P-01、P-02、P-03、P-04a/b、P-05a/b、P-06a/b/c、P-07、P-08、P-09、P-10 |
+## 4. CLI 双入口等价、非功能红线与三道完备性防线专项（C-01 ~ C-09）
 
-## 5. 未决/待补用例（供排期）
+| ID | 规格锚点 | 前置条件（Given） | 触发动作（When） | 可证伪预期判据（Then） | 执行层级 | 目标平台 | 现行状态与测试载体（0.4.0） |
+|---|---|---|---|---|---|---|---|
+| C-01 | EQ-5 / FR-1 / FR-8 / DESIGN §6.1 | 一次性 `CLI_HOME`（含 `.dsh-e2e-marker`）下构造 JSONL 会话与 `storages/workspace.json`；已有工作区路径分大小写两形态（如 `Proj` 与 `proj`） | 运行 `node src/cli/index.js export` 生成包，再 `node src/cli/index.js import --target <dir>`；另用大小写不同路径验证目标工作区匹配 | export 退出码 0，stdout 含包路径且文件可读；import 退出码 0；会话写入目标且 `header.cwd` 指向目标工作区；大小写匹配按目标文件系统规则解析：匹配到既有工作区时复用而非重复登记，匹配不到时按四步判据新建；目标 `workspace.json` 可解析、`sessionIds` 含该会话；不触碰真实 `%USERPROFILE%/.dsh`；错误参数返回非零并提示 | E2E | All | ✅ 已就绪 — `tests/e2e/cli.test.mjs` |
+| C-02 | EQ-5 / FR-2 / FR-3 / FR-4 / FR-10 / G-3 / G-4 | 一次性 `CLI_HOME`：`storages/workspace.json` 存在，登记工作区真实 title、`global.pinnedSessionIds`/`archivedSessionIds`；`session.list` 夹具含主/side/subagent/fork 会话及被 `rewind` 引用的旧父；会话各事件引用多个 `sha256:*` 附件；另备 workspace.json 缺失与内容损坏两份隔离 home | ① 默认 `cli export`（未传 `--include-files`/未传 `--no-attachments`）；② 在 workspace.json 缺失与损坏 home 重复默认导出 | ① 退出码 0，包 `manifest.mode === 'sessions'`（无文件实体），`manifest.sessions[]` 含 `pinned`/`archived` 正确布尔值（至少 `false`），`manifest.workspaces[]` 含真实 title、原生顺序与 `fileCount:0`/`sizeBytes:0`，会话 `workspaceKey` 正确；`origin` 为 `side`/`subagent`/fork 的连带规则与 E-21 一致，`rewind` 旧父不被自动拉入；包内附件含全部事件引用对象（去重、按内容寻址）；② workspace.json 缺失/损坏不崩溃：退出码仍为 0（或按既有语义返回可读警告），结果/日志含明确降级告警，包内至少包含所选会话且不伪造工作区元数据；负向：不因元数据问题静默丢会话或写坏目标 | E2E | All | 🆕 待新增（G-4） — `tests/e2e/cli.test.mjs` |
+| C-03 | EQ-5 / FR-1 / FR-4 / FR-9 / DESIGN §3.1 | 一次性 `DSH_HOME` 含同一选区（工作区 + 会话 + 附件）；另有真实 DSH 一次性目标并已安装 `.tgz`；Web UI/Host 导出与 CLI 导出分别产出 `ui.dshpack`、`cli.dshpack`；`run-host-boot.mjs` 可驱动一次性宿主 | ① CLI `export --include-files` 导出；② 对比两份包的 `sessions`/`workspaces`/`attachments`/ZIP 条目集合（时间戳归一化，`sessions`/`workspaces` 压缩后内容解包比较）；③ 将 CLI 包导入一次性真实宿主并执行 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD` | ① 退出码 0，包内含 `workspaces/<key>/files/**` 与完整元数据，文件内容 SHA-256 与源一致；② 归一化后两包差异集合为空：会话 id 集合、工作区项（key/title/文件计数/大小）、附件 digest 集合、ZIP 路径集合分别相等（时间戳/压缩级别等无语义差异允许）；③ 真实宿主导入成功并返回 `formatStatus:'current'`、`hasProjections:true`、`agentAvailable:true`，能续写并产生新持久化事件；`runtime-audit.json` `ok:true`、`residueCount:0`、`unclassifiedFiles:[]`；无缺项/无静默丢弃 | E2E + Host-Boot + CDP | All | 🆕 待新增（G-4） — `tests/e2e/cli.test.mjs`、`tests/e2e/cdp/cdp-flow-test.mjs` |
+| C-04 | 兼容契约 / FR-14 / SPEC §8 / G-3 / G-4 | ① 现行 CLI 命令/参数快照（`export`/`import`/`repair` 及已有 flags）；② 历史旧包：`manifest.sessions[]` 缺 `pinned`/`archived`、`source.machineName` 缺失、会话 `origin` 缺失；③ 新包：含新增可选字段及模拟未来未知字段（manifest 顶层与会话项各一未知键） | ① 逐项执行既有 CLI 调用（成功/错误用例）；② 导入旧包；③ 导入含未知字段的新包 | ① 既有命令/参数/退出码与基线一致（成功 0，用法/校验错误非零并有提示），未删除或改义任何既有 flag；② 旧包导入不报错：缺省 `pinned`/`archived` 按 `false` 处理，`origin` 缺失按普通会话处理，`machineName` 缺失时预览来源为空/「未知」；③ 未知字段被忽略且导入成功，不抛 `E_MANIFEST_INVALID`，已知字段语义不受未知字段影响；负向：不能因旧包缺字段拒绝、也不能把未知字段当致命错误或写入目标会话的无关结构 | Unit + E2E | All | ⏳ 待修订（G-3 / G-4） — `tests/unit/manifest.test.mjs`、`tests/e2e/cli.test.mjs` |
+| C-05 | NFR-2 / EQ-4 | 一次性工作区生成约 500 MB 文件（在临时目录内，带 `.dsh-e2e-marker`） | 运行 `tests/e2e/performance.test.mjs` 的流式打包用例（`node --test --experimental-test-isolation=none tests/e2e/performance.test.mjs`） | 测试通过且记录：打包耗时 `<= 60` 秒；`process.memoryUsage().rss` 峰值 `<= 300 MB`；输出 `/tmp` 或 `%TEMP%` 临时产物不进入仓库；无未处理错误；超出阈值即失败，不得把阈值放宽后仍标 ✅ | E2E | All | ✅ 已就绪 — `tests/e2e/performance.test.mjs` |
+| C-06 | NFR-4 / FR-13 / DESIGN §2.4 | 一次性工作区含凭据/缓存/依赖路径禁区文件（如 `.credentials.yaml`、`.env`、`node_modules/x`）；另备恶意 ZIP 含 `../evil`、`/abs/evil`、`a/../../evil` 条目 | ① 导出并列出包条目；② 用读取器打开恶意 ZIP 并尝试读条目 | ① 包内不出现上述禁区路径与凭据内容，只含白名单工作区/会话文件；安全名称断言覆盖常见敏感文件；② 每个穿越条目/绝对路径/反斜杠路径均被拒绝并抛 `MoverError.code === 'E_PACK_INVALID'`，解压读取函数不写出目标目录任何文件，零路径逃逸；负向：不存在部分解压留下的目录/文件 | E2E + Unit | All | ✅ 已就绪 — `tests/e2e/security.test.mjs`、`tests/unit/zip-reader.test.mjs` |
+| C-07 | NFR-5 / 防线① / UPSTREAM-COMPAT §3 | SPEC.md v2.1 固定上下文表：14 存储域、9 Header 字段、65 事件、3 origin（`6+3+2+54=65`）；离线 `--spec-only`；需联网时 `registry.npmjs.org` 可达，目标 `0.3.0-rc.4`（395 包） | ① `node scripts/compat/audit-context.mjs --spec-only`；② `node scripts/compat/audit-context.mjs --target 0.3.0-rc.4`；③ 注入第 66 种事件/第 15 域/第 10 Header/第 4 origin 或表计数漂移 | ① 退出码 0，stdout 末行为合法 JSON 报告，`headerFields 9/9`、`eventTypes 65/65`、`origins 3/3`、`storage 6 active + 8 excluded`、`unclassified:[]`、`staleInSpec:[]`；② 退出码 0，`packagesScanned 395`、`unresolvedPeers:0`、`eventTypes 65/65`、`unclassified:[]`、`staleInSpec:[]`，差集归零；③ 注入未归类/漂移时退出码 1 并在 JSON 指出具体名称；`--spec-only` 不访问网络且快速完成（宽松上限 3000 ms） | Compat | All | ✅ 已就绪 — `tests/compat/audit-context.test.mjs` |
+| C-08 | NFR-5 / 防线② / UPSTREAM-COMPAT §3 | 带 `.dsh-e2e-marker` 的一次性 `DSH_HOME`；导入夹具含源 canary 前缀的结构化字段（未知新事件 `experimental/new-event`、`workspace-root/change.data.host`、源 canary cwd）；另有历史正文/`tool/call.arguments` 含 canary 的 `VERBATIM` 文本；`--canary <prefix> [--canary-host <host>] [--expect-verbatim-canary]` | 运行 `node scripts/compat/audit-runtime-home.mjs --home <临时home> --canary <prefix> ...`，并注入清理/漏清场景、同平台 `auto` 预设豁免场景 | ① 干净导入：退出码 0，JSON `ok:true`、`residueCount:0`、`verbatimCanary.found === true`（期望时）、历史正文 canary 不误报；② 未知新事件结构化字段残留 canary/canaryHost → 退出码 1 且违规项定位到事件路径；硬规则违规（如 `workspace-root.data.host` 非剥离）同样退出码 1；③ 最终 `permission/preset` 为 `workspace-write` 时历史出现过 `auto` 不误报；同平台 `auto` 场景传 `--allow-open-gaps G-1` 时记入 `exemptedGaps`（数组非空、含 `G-1`）并通过，不传时失败退出码 1；非法 gap 编号退出码 2；负向：结构化残留与 `VERBATIM` 正文的正向保留不得混淆 | Compat | All | ✅ 已就绪 — `tests/compat/audit-runtime-home.test.mjs` |
+| C-09 | NFR-5 / 防线③ / UPSTREAM-COMPAT §3 | 带 `.dsh-e2e-marker` 的一次性 `DSH_HOME`；已知边界排除类别（`packedSurface`/`boundaryExcluded`/`ignored`）与未知落盘文件 `unknown_domain/data.json`；另备缺 `.dsh-e2e-marker` 目录与指向真实 `~/.dsh` 的参数；`--ignore-rel` 可指定临时暂存路径 | ① 对干净 home 运行 `audit-runtime-home.mjs`；② 注入未知落盘文件；③ 分别以缺标记目录、真实 `~/.dsh` 为 `--home` 运行，并测试 `--ignore-rel` 指定/未指定路径 | ① 退出码 0，`unclassifiedFiles: []`，`footprint.unclassified === 0`，`packedSurface`/`boundaryExcluded`/`ignored` 归类计数与实际文件数一致；`--ignore-rel` 仅忽略指定测试暂存路径并记记录；② 退出码 1，`unclassifiedFiles` 精确含 `unknown_domain/data.json`，不误归类为 `boundaryExcluded`；③ 缺 `.dsh-e2e-marker` 或指向真实 `~/.dsh` 时退出码 2 硬拒绝且**不读取其中任何文件**（零内容泄露、零写入）；非法参数退出码 2 | Compat | All | ✅ 已就绪 — `tests/compat/audit-runtime-home.test.mjs` |
 
-| 用例 | 缺口 | 建议 |
+## 5. 四维全量覆盖追溯矩阵与 Phase 3 销账派工单
+
+### 5.1 等价公理与验收标准（EQ-1 ~ EQ-5 / SPEC §6.1 ~ §6.7）→ 用例 ID 覆盖表
+
+| 等价公理 / 验收标准 | SPEC 条目 | 覆盖用例 ID |
 |---|---|---|
-| P-04b 符号链接（POSIX） | ✅ Linux 2026-11-12；✅ macOS 2026-11-12（单测） | 关闭 |
-| P-05a exec 位 | ✅ Linux 2026-11-12（修复后）；✅ macOS 2026-11-12 | 关闭 |
-| P-06b/c 大小写 | ✅ P-06c Linux 2026-11-12；✅ P-06b macOS 2026-11-12（APFS 实测） | 关闭 |
-| P-05c 文件权限保真（B1） | ✅ Linux 2026-11-12；✅ macOS 2026-11-12 | 关闭 |
-| P-05d 目录权限保真（B2） | ✅ 已实现（devlog 138）；✅ macOS 2026-11-12（B2 用例清理修复后） | 关闭 |
-| P-09 状态事件 cwd（ADR-0017） | ✅ 2026-11-12 macOS 修复验证（单测 + headless）；✅ 全量执行复核 | 关闭 |
+| EQ-1 视图与组织等价 | §6.1 入口/选择/视图/未分组/置顶归档/幂等 | E-01、E-03、E-07、E-21、E-23、E-24、E-25、E-26、E-27、I-04、I-05、I-08、I-10、I-11、I-13、I-14、I-17、I-18、I-34、I-36、C-02 |
+| EQ-2 历史检视与交付物可达 | §6.2 历史/附件/交付物 | E-10、E-11、E-17、I-15、I-16、I-24、I-40 |
+| EQ-3 无缝续写与执行环境等价 | §6.3 重绑定/LOCALIZE_ENV/激活/历史不回写/无残留 | I-13、I-24、I-25、I-26、I-29、I-40、R-01、R-02、R-03、P-01、P-09、P-10、C-03 |
+| EQ-4 工作区文件系统等价 | §6.4 文件目录/预检/权限/确定性 | E-02、E-03、E-08、E-11、E-12、E-13、E-17、I-06、I-07、I-09、I-27、I-28、I-29、I-35、P-01~P-16、C-05、C-06 |
+| EQ-5 双入口采集等价 | §6.5 CLI 默认闭包/携带文件/桌面复现 | E-10、E-23、E-24、C-01、C-02、C-03、C-04 |
+| NFR-1 / NFR-1.5 最小参数暴露 | §5 交互与 §FR-2 | E-25、E-26 |
+| NFR-2 性能与流式 | 500 MB / 耗时 / RSS | E-09、E-12、E-14、C-05、I-26、P-16 |
+| NFR-3 跨平台预检与转换 | 非法名/长路径/大小写/符号链接 | E-13、E-17、I-28、P-02、P-03、P-06a~P-06c、P-07 |
+| NFR-4 安全与内容禁区 | 凭据/排除域/路径穿越 | E-17、C-06 |
+| NFR-5 宿主契约三防线 | 防线①/②/③ | C-07、C-08、C-09、I-13 |
+| NFR-6.1~NFR-6.6 可靠性与交互 | 错误文案/原子性/无残留/可读性/预览 | E-05、E-06、E-14、E-15、E-16、E-19、E-20、I-01、I-02、I-12、I-19、I-21、I-29、I-31、I-32、I-37、I-38、P-08、P-14~P-16 |
 
-> 2026-11-12 Linux 专项明细见 DEVLOG 134/136（一次性 `DSH_HOME`）；macOS 全量执行明细与证据见 §6（DEVLOG 140）。
+### 5.2 导出与导入行为决策树全节点（DESIGN §3.5 / §4.9）→ 用例 ID 覆盖表
 
-## 6. 执行记录
-- 2026-12-14（Windows，Node 24.22.3，devlog 179–182）：DSH 0.3.0-rc.1 适配收尾，全量 `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"` → **329 项 / 319 通过 / 0 失败 / 10 跳过**；网络 compat **25/25 通过**；`npm run check` 0 漂移通过；`check-upstream` 对 0.3.0-rc.1 基线 `changed:false`；`npm pack --dry-run` 43 files。增量用例 E-20/E-21/E-22/I-32/I-33/P-10（任务 A/B/C/D）全部通过。D4 一次性 HOME 探针（LIST/REBUILD/EXPORT/IMPORT/CMD/FOLLOW）与 CDP 冒烟（侧栏按钮/浮层/CSS token/反馈链接/导出 3862 bytes/导入跳过 3 已存在/控制台 0 异常）均通过；未触发云端 CI（按纪律未 push）。
-- 2026-12-14（Windows，devlog 172）：移除零引用 `backup.js` 与 `backup.test.mjs`（5 项）并补全 `npm run check` 后，全量 `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"` → **276 项 / 267 通过 / 0 失败 / 9 跳过**；`npm run check` 通过。
-- 2026-11-27（GitHub Actions 首轮，run 45991534361，commit 5338b2e）：`cross-platform` 全绿——`test (ubuntu-latest)`、`test (macos-latest)`、`test (windows-latest)`、`host-boot (ubuntu)` 均 success；三平台 `npm run check` + unit + e2e 0 失败，ubuntu 上 `@deepseek-ai/dsh@0.2.2-rc.5` 真实宿主 boot 探针（`command registered: mover`、`exec route registered: /api/mover/exec`、`DSH-PACK-AND-GO-SELFTEST`）通过且无 pending。证据：Actions run 页面 + `host-boot-logs` 工件。
+| 决策树节点 | 节点含义 | 覆盖用例 ID |
+|---|---|---|
+| E0 | 导出入口（Web UI / CLI） | E-01、E-02、E-25、C-01、C-02 |
+| E1 | `mode === 'workspaces'` 分支 | E-02、E-03、E-25 |
+| E1a | 仅枚举工作区；`sessions=[]` | E-02、E-03、I-08 |
+| E2 | 读取工作区与会话元数据（原生或 workspace.json） | E-01、E-23、E-24、C-02 |
+| E3 | SQLite/无 `location.path` 判定 | E-20、E-22 |
+| E3a | 全选/`--strict` 拒绝 | E-20 |
+| E3b | 混选显式跳过并提示 | E-20、E-22 |
+| E4 | 谱系存在性判定 | E-07、E-21 |
+| E4a | 默认连带；rewind 旧父不自动拉 | E-07、E-21 |
+| E5 | `cwd` 命中已登记工作区 | E-23、I-04、I-05 |
+| E5a | 恒写 `workspaceKey` + 真实 title/顺序；`includeFiles=false` 文件计数 0 | E-23、E-24 |
+| E5b | 无命中则省略 `workspaceKey`，落 `_ungrouped` | E-23、I-13、I-34 |
+| E6 | 附件开关默认 true | E-10 |
+| E6a | 全事件闭包采集；缺失报告不阻断 | E-10、I-15、I-16 |
+| E6b | 显式关闭不收集并提示 | E-10 |
+| E7 | `includeFiles` 判定 | E-23、E-25、E-26 |
+| S1 | `scanWorkspace` 单次遍历产出内存条目 | E-09、E-11、E-17、P-04a、P-04b |
+| S2 / S2p / S2a / S2b | 预检开关、内存预检、警告继续、`--strict` 拒绝 | E-09、E-13、E-16、E-17、P-03、P-06a |
+| S3 | 记录 `skippedWorkspaces`/`conversions` 并继续 | E-16、E-17、I-28 |
+| S3m | 是否含会话 | E-01、E-02 |
+| S4 | `pack-sessions` 写会话与闭包附件 | E-01、E-10、E-24 |
+| S5 / S5a | `includeFiles` 与 `pack-workspaces` | E-01、E-02、E-12 |
+| S6 | `verify` 包级校验 | E-14、E-19、I-26 |
+| S7 / S7a | 取消或写失败：删除半成品、可重试 | E-14、E-19 |
+| S8 | `done` 返回摘要/路径/统计/转换 | E-15、E-19、E-24 |
+| I0 | 选定包与 `targetRoot`，自动预览 | I-37、I-38、I-39 |
+| V1 / V1a | ZIP 完整性/穿越/门禁/schema/版本/target 校验，失败零写 | I-01、I-21、I-26、C-06、P-09 |
+| T1 | `planImportTargets` 四步落点；`_ungrouped` 预留 | I-04~I-07、I-27、I-34、I-39 |
+| T2 | 并列侧栏标题与物理目录；未分组单列 | I-05、I-07、I-39 |
+| P1 | 会话映射：`workspaceKey`→目标；无 key→`_ungrouped` | I-03、I-13、I-24、I-34 |
+| P2 / P3 / P3e | 同 ID 判定；SQLite/未知 cwd 覆盖写前拒绝；skip 不写孤儿 | I-10、I-12、I-32 |
+| P4 / P4a / P4b | 冲突策略 skip/overwrite；原地或迁移覆盖 | I-09、I-10、I-11 |
+| P5 | 新会话 `action='import'` | I-03、I-15、I-16 |
+| L1~L4 / L4a / L5 | 谱系收敛：rewind/父写入/父 skip 且存在/缺父降级/放行 | I-14、E-21 |
+| W1 / W1a | 无有效预览先 inspect；冲突>0 二次确认；取消中止 | I-30、I-37、I-38 |
+| S1~S4（导入） | 暂存 rename/备份、仅恢复写入会话附件、工作区文件恢复、登记（`_ungrouped` 不登记） | I-13、I-15~I-18、I-29、I-35、I-36、P-14、P-15 |
+| S5 / S6 / S6a / S7 | 组织状态互斥合并；失败取消回滚；done 摘要与重启提示 | I-19、I-29、I-31、I-36、R-01、R-03 |
 
-- 每轮执行：日期、平台、执行方式、结果（通过/失败+证据）；失败汇总后修复。
-- 2026-11-11（Windows），单测 195 项通过；CDP 覆盖 E-06/E-09/E-11/I-10/I-11/I-19/I-23/P-08（用户确认）。
-- 2026-11-12（Linux，Ubuntu 24.04 / Node 24）：单测 + E2E **198 项通过**；Linux 专项 P-04b ✅、P-05a ✅（先失败→devlog 134 修复）、P-06c ✅；侧边栏「迁移对话或工作区」中英文与浮层经 Firefox WebDriver 实测（无 Chrome，未跑 CDP 脚本）。
-- 2026-11-12（Linux，devlog 136，ADR-0016 B1）：文件权限保真上线，**203 项通过**（198 + 5 新增）；P-05c ✅（0600/0644/0755 往返、setuid 剥离、win32 源包跳过、Windows 目标忽略）；CLI 端到端同样验证。
-- 2026-11-18（Linux）：I-24/R-01 上线；全量 **223 项通过**；真实 `zmediakit-repair` 会话 repair 101 处（2 个交付路径 + 100 个 meta.cwd）。
-- 2026-11-18（Linux）：I-25/R-02 上线；全量 **226 项通过**；同一会话再 repair 2 处（auto→workspace-write、danger-full-access→workspace-write），debug 副本重启后「Session unavailable」消失。
-- 2026-11-12（Windows，devlog 138，ADR-0016 B2）：目录权限保真上线，**208 项**（199 pass + 9 个 POSIX 用例预期 skip）；P-05d ✅（0700/0755/0500 两阶段、目录 setuid 剥离、win32 源跳过、Windows 目标忽略、导出目录条目 mode）。
-- 2026-11-12（macOS，devlog 139，ADR-0017）：`working-directory/change` 状态事件 cwd 跨平台改写上线；新增 10 项测试；全量 205 项 → 204 pass + 1 项 macOS 既有环境问题（workspaces B2 用例清理只读目录 EACCES，另行修复）；P-09 ✅（真实包 CLI 导入一次性 DSH_HOME 后 headless 投影通过）。
-- 2026-11-12（macOS，Apple Silicon / Node 24.14 / Chrome 156 headless CDP，devlog 140）：全量 `node --test "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs"` → **220 项全部通过**（220 pass / 0 fail / 0 skip，2047 ms）；平台专项 P-04b/P-05a/P-05c/P-05d/P-06b/P-07/P-09 通过（P-06b 另以 APFS 同 inode 实测佐证）。CDP 在一次性 `DSH_HOME` + 隔离 profile 内跑通 E-01/E-02/E-05/E-06/E-15/I-02/I-11/I-19/I-23，证据见本地 `/tmp/dsh-pack-and-go-web-IjaLyr/evidence/`（截图 + JSON）。
-- 2026-11-12 macOS 问题记录（非阻塞）：① E-05 文案不一致——实现提示「目标目录不存在」，原用例写「父目录不存在」，行为正确，已按实现校正用例预期；② 迁移覆盖后热归组失败——`controller reindex failed ... workspace/move-invalid: the session is not accounted`，结果「归组 0 个对话」，重启后 `grouping repaired 2 sessions` 且工作区/对话正确，符合 UI「重启 DSH 后可见」提示，属热更新限制（建议后续降噪/文档化，未改代码）；③ `tests/unit/workspaces.test.mjs` B2 用例在 POSIX 清理 0500 目录报 EACCES，测试代码修复（finally 先 chmod 0700 再 rm），全量恢复 220/220。
+### 5.3 跨平台 3×3 权限矩阵 24 格逐格覆盖表
+
+> 行=源→目标权限规则，列=DESIGN §7.3 的 8 个场景；每格至少一个用例，无空白格。
+
+| 源 → 目标 | 普通非可执行文件 | 源带 exec 位文件 | `#!` Shebang 文本脚本（源无 exec） | 特权位 `mode & 0o7000` | 目录（两阶段） | 覆盖已存在只读文件（0444 / `FILE_ATTRIBUTE_READONLY`） | 合并进收紧目录（0500/0555） | `chmod` 失败（EPERM） |
+|---|---|---|---|---|---|---|---|---|
+| `POSIX → POSIX` | P-05c（`0600`/`0644` 按源恢复，不推断） | P-05a、P-05c（`0755` 按源恢复） | P-05c（源 `0644` 脚本保持 `0644`） | P-05c、P-05d（文件与目录特权位剥离并计 `strippedSpecialBits`） | P-05d、P-15（写入前解锁、写后深→浅恢复包内 mode） | P-14（备份→0600→写→恢复 `0444`） | P-15（写前补 `0700`，写后按包内 dirMode 精确恢复） | P-16（不中止，`modes.failed`/`dirsFailed` 递增，warnings 带路径） |
+| `win32 / 未知源 → POSIX` | P-11（不调 `chmod`，保持 `0o666 & ~umask`） | P-11（强制 `0o755`，`(mode & 0o022)===0`，绝不 `0777`） | P-12、P-13（合法 `#!`→`0755` 计 `inferredExec`；五类负向不赋权） | P-11（按低 9 位归一 `0755`，特权位剥离计 `strippedSpecialBits`） | P-15、P-05d（不采信 win32 合成目录 mode；仅恢复目标原 `st.mode & 0o777`） | P-14（`chmod 0o666` 清只读→写→按矩阵最终 mode） | P-15（写前补 `0700`；写后只恢复目标原 `st.mode & 0o777`，绝不施加 `0766`） | P-16（EPERM 降级 warning 不中止，精确计数） |
+| `任意源 → win32` | P-05b（不调 `chmod`，`ignoredOnWin32` 聚合并一行汇总） | P-05b（带 exec 位计入 `ignoredOnWin32`，不逐文件告警） | P-05b（win32 目标不做 Shebang 推断，不调 `chmod`） | P-05b（计入 `ignoredOnWin32`，`strippedSpecialBits===0`） | P-05d、P-05b（目录正常创建，忽略 POSIX 权限并聚合记录） | P-14（`chmod 0o666` 清只读属性→写→保持默认属性） | P-05b、P-05d（不调用 POSIX `chmod`，由目标 ACL 决定；`modes.dirsFailed===0`） | P-05b（`chmod` 调用数 0，无 POSIX 失败计数，`modes.failed===0`） |
+
+### 5.4 Phase 3 待销账差项（G-1 ~ G-6）→ 待修订/待新增用例派工总表
+
+| Gap | 规格摘要 | `⏳ 待修订` 用例 | `🆕 待新增` 用例 | 目标测试文件（Phase 3 改写/扩充） |
+|---|---|---|---|---|
+| `G-1` | 同平台跨机/跨 `DSH_HOME` 统一 `LOCALIZE_ENV`：导入剥离 `data.host` 并归一 `auto` 三件套；显式非 auto 策略保留；CLI repair 同平台归一化且原地保留 `data.host` | I-25、P-09、P-10 | R-03 | `tests/unit/import-pack.test.mjs`、`tests/unit/session-rewrite.test.mjs`、`tests/e2e/cli.test.mjs` |
+| `G-2` | 无 `workspaceKey` 会话落 `<targetRoot>/_ungrouped`、绝不登记、移除路径反查兜底；`_ungrouped` 预留防同名工作区碰撞 | I-13 | I-34 | `tests/unit/import-pack.test.mjs`、`tests/unit/plan-import.test.mjs`、`tests/unit/commands.test.mjs` |
+| `G-3` | 导出 `pinned`/`archived` 互斥归一；导入仅对实际写入集合 `W` 原子互斥合并（归档优先）；UI 显示已归档可单独勾选而全选隔离；旧/新包字段兼容 | C-04 | E-24、E-27、I-36 | `tests/unit/commands.test.mjs`、`tests/e2e/cli.test.mjs`、`tests/unit/register.test.mjs`、`tests/e2e/client-render.test.mjs`、`tests/unit/manifest.test.mjs` |
+| `G-4` | CLI 双入口采集等价（真实工作区元数据、组织状态、谱系、附件、`--include-files`、语义闭包比对）；单趟 `rebindSessionBuffer` 字节级保真与薄包装兼容 | C-04 | I-40、C-02、C-03 | `tests/e2e/cli.test.mjs`、`tests/unit/session-rewrite.test.mjs`、`tests/unit/manifest.test.mjs`、`tests/e2e/cdp/cdp-flow-test.mjs` |
+| `G-5` | 单次扫描 + 预检前置；三端附件默认开与全事件闭包；`includeFiles` 元数据解耦与 UI 三态联动/零术语摘要；自动只读预览与 `overwrite` 二次确认防绕过；父子增量接力；`fileCount=0` 归组不覆盖现有文件；预览结果并列标题/物理目录/未分组行 | E-09、E-10、I-13、I-14 | E-23、E-25、E-26、E-27、I-34、I-35、I-36、I-37、I-38、I-39 | `tests/unit/commands.test.mjs`、`tests/unit/progress.test.mjs`、`tests/unit/attachments.test.mjs`、`tests/unit/plan-import.test.mjs`、`tests/unit/register.test.mjs`、`tests/unit/workspaces.test.mjs`、`tests/e2e/client-render.test.mjs`、`tests/e2e/cli.test.mjs` |
+| `G-6` | 3×3 权限矩阵（24 格）：POSIX 还原、win32/未知源→POSIX 强制 `0755` 与 Shebang 推断、`*→win32` 聚合忽略；只读文件/收紧目录写前解锁写后恢复；`chmod EPERM` 降级计数与告警 | P-05b、P-05c | P-11、P-12、P-13、P-14、P-15、P-16 | `tests/unit/workspaces.test.mjs`（扩充）；`tests/unit/preflight.test.mjs`、`tests/unit/paths.test.mjs` 回归不变 |
+
+> 说明：`G-4` 的导出场景由 `C-01`/`C-02`/`C-03` 与 `E-23`/`E-24` 交叉验证；本行新增编号为 `C-02`、`C-03`、`I-40` 与带 G-3/G-4 的 `C-04`。
+
+## 6. 现行有效验证基线摘要
+
+1. **本地 Windows `DSH 0.3.0-rc.4` 全链路基线（2026-12-22/23）**：`npm run check` 退出码 0（SPEC v2.1 14 域 / 9 Header / 65 事件、零死链）；全量离线测试 `359` 项（`347 pass / 0 fail / 12 skip`）；联网 `tests/compat/**` `51/51` 通过；`audit-context --target 0.3.0-rc.4` 差集归零（`packagesScanned 395`、`unresolvedPeers 0`、`unclassified:[]`、`staleInSpec:[]`）；`cross-pack-fixture` 生成 `.tgz` + `fixture-local.dshpack`（8 条目 / 2 会话 / 1 工作区 / 2 文件）；`run-host-boot` 通过 `IMPORT → EXPORT → REBUILD → LIST → FOLLOW → CMD`，`runtime-audit.json` 防线②/③全绿（`ok:true`、`residueCount:0`、`unclassifiedFiles:[]`、`exemptedGaps:[]`、`verbatimCanary.found:true`、`footprint.counts: {total:69, packedSurface:4, boundaryExcluded:60, ignored:5, unclassified:0}`）。
+2. **云端 GitHub Actions 双平台 `host-boot` 历史全绿基线（`0.3.0-rc.1`，2026-12-14，run `49310527234`）**：Ubuntu 消费 `win32` 包、Windows 消费 `linux` 包的双向交叉导入均通过（`formatStatus:"current"`、`hasProjections:true`、`agentAvailable:true`、`residueCount:0`、`unclassifiedFiles:[]`）。如实注明：`0.3.0-rc.4` 的云端复验尚未执行，待 `git push` 后由 `cross-platform.yml` 触发；本阶段未 `git push`，不把本地 rc.4 结果写成云端已通过。
+3. **Linux / macOS 真机历史实测证据索引**：POSIX 权限 `0600/0644/0755` 与 `0500` 两阶段目录、POSIX 符号链接、APFS 大小写不敏感与 macOS headless CDP 真机实测见 [DEVLOG.md](DEVLOG.md) `134–140` 与 `docs/compat/reports/`（以仓库现存报告为准，不在此重抄过期流水）。

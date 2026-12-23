@@ -202,7 +202,7 @@ flowchart LR
 | [docs/SPEC.md](docs/SPEC.md) | 需求规格 v2.1 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 技术设计（含导入/导出行为决策树） |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | ADR 决策记录 |
-| [docs/TEST-CASES.md](docs/TEST-CASES.md) | 黑盒用例 v1.10 + 决策树覆盖矩阵 |
+| [docs/TEST-CASES.md](docs/TEST-CASES.md) | 黑盒用例 v2.1 + 等价公理/决策树/权限矩阵覆盖表 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 开发日志 |
 | [docs/INDEX.md](docs/INDEX.md) | 当前状态与文档地图 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 发布流程（npm / dsh-market） |

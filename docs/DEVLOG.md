@@ -372,3 +372,24 @@
 - `npm run check`、`node scripts/compat/audit-context.mjs --spec-only`、三份文档互链校验、全量离线测试（`unit` + `e2e` + `compat`）与 `git diff --check` 全部通过。
 
 **状态**：Phase 2B 验收收口完成，工作区干净（未 `git push`）。
+
+## 196 · 2026-12-23 · 重构 TEST-CASES.md 至 v2.1：建立零歧义可证伪判据、3×3 权限矩阵 24 格覆盖与 G-1~G-6 测试派工单
+
+**背景**：Phase 2B 已将 `SPEC.md` 升版至 v2.1 并完成 `DESIGN.md` 全量重构，但 `docs/TEST-CASES.md` 仍是 v1.10 的旧七列表格：描述含模糊措辞、未区分 0.4.0 已满足与未满足的 v2.1 判据、缺少 `E-23~E-27` / `I-34~I-40` / `R-03` / `P-11~P-16` / `C-01~C-09` 的派工，且权限矩阵、预览确认、未分组预留、组织状态合并等 `G-1~G-6` 差项没有可写进 `assert.*` 的验收口径。本提交只重构验收规范，不动源码与测试。
+
+**变更**
+- `docs/TEST-CASES.md`（v2.1）：
+  - 建立 §0 用例契约：统一八列固定表头；§0.1 零歧义准则（正向精确断言 + 负向无副作用边界 + 禁用模糊词）；§0.2 六种执行层级 `Unit / E2E / Compat / Host-Boot / CDP / Manual-Visual` 及其真实命令；§0.3 六类目标平台谓词与显式 `skip` 纪律；§0.4 四态状态标签定义。
+  - §1 导出：按八列重写既有 `E-01~E-22`（`E-09`、`E-10` 标 `⏳ 待修订（G-5）`，其余 20 条 `✅ 已就绪`），新增 `E-23`（`includeFiles=false` 与工作区归组元数据解耦）、`E-24`（`pinned`/`archived` 采集与互斥归一）、`E-25`（顶部双入口文案与 `includeFiles` 三态联动）、`E-26`（底部固定摘要栏零术语三态文案逐字断言）、`E-27`（显示已归档与工作区行全选隔离）。
+  - §2 导入与修复：按八列重写既有 `I-01~I-33`、`R-01~R-02`（`I-13`、`I-14`、`I-25` 标 `⏳ 待修订`，其余 32 条 `✅ 已就绪`），新增 `I-34~I-40`（`_ungrouped` 预留、`fileCount=0` 不覆盖现有文件、组织状态仅对写入集 `W` 互斥合并、250 ms 自动只读预览与 `reqSeq` 过期丢弃、`overwrite` 二次确认防绕过、预览/结果并列侧栏标题与物理目录及未分组独立行、单趟 `rebindSessionBuffer` 字节级 `VERBATIM`）与 `R-03`（CLI `repair` 同平台 `auto` 归一与本机原地修复保留 `data.host`）。
+  - §3 跨平台：重写 `P-01~P-10`（`P-05b`、`P-05c`、`P-09`、`P-10` 标 `⏳ 待修订`，`P-08` 唯一 `👁️ 人工基线`），新增 `P-11~P-16` 覆盖 3×3 权限矩阵全部规则（`win32/未知源→POSIX` 强制 `0755` 杜绝 `0777`、Shebang 五类负向、只读文件与收紧目录解锁恢复、`chmod EPERM` 降级计数）；严格保留 `### 3.1` 章节号并对齐 `cross-platform.yml` / `upstream-watch.yml`，给出 POSIX Bash 与 PowerShell 5.1 两套本地等价复跑命令（PS 5.1 不用 `&&`/`||`、用 `$env:TEMP` 与双引号 glob）。
+  - §4 CLI 双入口与非功能专项：`C-01~C-09`，其中 `C-02`/`C-03` 为 `🆕 待新增（G-4）`、`C-04` 为 `⏳ 待修订（G-3 / G-4）`，其余为 `✅ 已就绪`；覆盖 CLI 默认元数据/组织状态/谱系/附件闭包、`--include-files` 与 Web UI 语义闭包比对、500 MB 性能、安全禁区、三道完备性防线。
+  - §5 四维覆盖：§5.1 等价公理 `EQ-1~EQ-5` 与 NFR 覆盖表；§5.2 导出/导入决策树全节点覆盖表；§5.3 3×3×8 权限矩阵 24 格逐格覆盖（零空白）；§5.4 `G-1~G-6` 待销账差项 → `⏳ 待修订`/`🆕 待新增` 用例与目标测试文件派工总表。
+  - §6 收敛为三条现行有效基线（本地 Windows DSH 0.3.0-rc.4 全链路 359 离线 / 51 联网 compat / 防线①~③；云端 rc.1 历史全绿并如实注明 rc.4 云端待 push 复验；Linux/macOS 真机历史证据索引），删除已关闭的旧 §5 缺口表与旧 §6 逐轮流水账。
+- `README.md`：文档表 `TEST-CASES.md` 行更新为 `黑盒用例 v2.1 + 等价公理/决策树/权限矩阵覆盖表`。
+- `docs/INDEX.md`：更新「下一步」（Phase 2C 完成，下一步 Phase 3 按 `TEST-CASES.md §5.4` 销账 `G-1~G-6`）、「最近变更」→ DEVLOG 196、活文档地图 `TEST-CASES.md` 版本简介。
+
+**验证**
+- `npm run check`；`docs/TEST-CASES.md` 专项机审（相对链接零死链、非「拟新增」`tests/.../*.mjs` 与 `scripts/.../*.mjs` 路径 100% 存在、既有+新增 ID 全覆盖且无重复、`### 3.1` 存在）；全量离线 `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"`；`git diff --check` 与禁区 diff 为空、`git status -s` 干净。
+
+**状态**：Phase 2C 文档重构完成；`⏳ 待修订` 与 `🆕 待新增` 用例待 Phase 3 改测试转绿；未改 `src/`/`tests/`/`scripts/`，未 `git push`。
