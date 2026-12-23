@@ -24,12 +24,8 @@ import { parseManifest } from './manifest-io.js'
 import { createProgressEvent } from './progress.js'
 import { sessionDir } from './paths.js'
 import { planImport, planImportTargets } from './plan-import.js'
-import {
-  normalizeSessionAgentState,
-  rewriteSessionFileReferences,
-  rewriteSessionHeader,
-  rewriteSessionWorkingDirectories,
-} from './session-rewrite.js'
+import { rebindSessionBuffer, readSessionHeaderFromBuffer } from './session-rewrite.js'
+import { SESSION_FORMAT_VERSION } from './constants.js'
 import { restoreWorkspaceFiles } from './workspaces.js'
 import { listZip, readZipEntry } from './zip-reader.js'
 
@@ -143,7 +139,6 @@ export async function importSessionsToDisk(input) {
     preflight: input.preflight,
   })
 
-  const version = manifest.source.sessionFormat
   const stamp = (input.now ?? new Date()).toISOString().replace(/[:.]/g, '-')
   const backupDir = input.backupRoot ? join(input.backupRoot, stamp) : undefined
 
@@ -191,6 +186,20 @@ export async function importSessionsToDisk(input) {
     // 未指定目标 cwd 时保留源 cwd 并按其计算目录；只有源与目标都无 cwd 才用 _no-cwd。
     const effectiveCwd = session.targetCwd ?? source.cwd
     const dir = sessionDir(sessionRoot, effectiveCwd, targetId)
+    const declaredVersion = manifest.source.sessionFormat
+    let headerVersion
+    try {
+      headerVersion = readSessionHeaderFromBuffer(packed)?.version
+    } catch {
+      headerVersion = undefined
+    }
+    // 旧格式保护（I-20）：v3 及更早格式保持原样直写，由 DSH 打开时自动迁移；
+    // 绝不走 v4 事件改写管道，也不抛 E_SESSION_VERSION_UNSUPPORTED。
+    const isLegacySession =
+      (typeof declaredVersion === 'number' && declaredVersion < SESSION_FORMAT_VERSION) ||
+      (typeof headerVersion === 'number' && headerVersion < SESSION_FORMAT_VERSION)
+    const version =
+      isLegacySession && typeof headerVersion === 'number' ? headerVersion : declaredVersion
     const file = join(dir, sessionLogName(version))
 
     const patch = {}
@@ -200,49 +209,39 @@ export async function importSessionsToDisk(input) {
       const mappedParent = targetIdById.get(source.parentSessionId)
       patch.parentSession = mappedParent ?? source.parentSessionId
     }
-    let finalData =
-      Object.keys(patch).length > 0 ? rewriteSessionHeader(packed, patch) : packed
-
-    // 跨平台时 working-directory/change 记录的是源平台绝对路径，DSH 的
-    // workingDirectory 投影会在 isAbsolute 校验处拒绝它；它属于运行时状态，
-    // 不是历史消息文本，必须随 cwd 一起迁移（ADR-0017）。
+    let finalData = packed
     let cwdEventsRewritten = 0
-    if (
-      session.targetCwd !== undefined &&
-      (manifest.source.platform !== targetPlatform || source.cwd !== session.targetCwd)
-    ) {
-      const result = rewriteSessionWorkingDirectories(finalData, {
-        fromCwd: source.cwd,
-        toCwd: session.targetCwd,
-        sourcePlatform: manifest.source.platform,
-        targetPlatform,
-      })
-      finalData = result.buffer
-      cwdEventsRewritten = result.rewritten
-    }
-
-    // 重定位导入时 deliverables/presented 的绝对路径与 tool meta.cwd 仍指向源机器；
-    // DSH 的「在工作区中查看」会按新 cwd 解析这些路径，必须改成目标端可解析的形式
-    // （ADR-0017 补充，2026-11-18）。
     let fileRefsRewritten = 0
-    if (session.targetCwd !== undefined && source.cwd !== session.targetCwd) {
-      const refs = rewriteSessionFileReferences(finalData, {
-        fromCwd: source.cwd,
-        toCwd: session.targetCwd,
-        sourcePlatform: manifest.source.platform,
-        targetPlatform,
-      })
-      finalData = refs.buffer
-      fileRefsRewritten = refs.rewritten
-    }
-
-    // 源机器的 auto 权限预设可能在目标 profile 不存在（DSH 恢复时报
-    // "cannot restore preset auto"），跨平台导入时归一化为 workspace-write（ADR-0017 补充二）。
     let agentStateRewritten = 0
-    if (manifest.source.platform !== targetPlatform) {
-      const normalized = normalizeSessionAgentState(finalData)
-      finalData = normalized.buffer
-      agentStateRewritten = normalized.rewritten
+    if (!isLegacySession) {
+      // 单趟重绑定（G-1/G-4）：统一 LOCALIZE_ENV，不再按跨/同平台门控。
+      // 仅当明确给出目标 cwd 且源 cwd 存在时才启用路径映射规则；其余情况
+      // 只做环境归一化（stripRemoteHost + normalizeAutoPermissions）。
+      const sourcePlatform = manifest.source.platform
+      const enablePathMapping =
+        session.targetCwd !== undefined &&
+        typeof source?.cwd === 'string' &&
+        source.cwd.length > 0 &&
+        typeof effectiveCwd === 'string' &&
+        effectiveCwd.length > 0
+      const rebound = rebindSessionBuffer(packed, {
+        headerPatch: patch,
+        ...(enablePathMapping
+          ? {
+              fromCwd: source.cwd,
+              toCwd: effectiveCwd,
+              sourcePlatform,
+              targetPlatform,
+              rewriteWorkingDirs: true,
+              rewriteFileRefs: true,
+            }
+          : {}),
+        localizeEnv: true,
+      })
+      finalData = rebound.buffer
+      cwdEventsRewritten = rebound.cwdEventsRewritten
+      fileRefsRewritten = rebound.fileRefsRewritten
+      agentStateRewritten = rebound.agentStateNormalized
     }
 
     let backupPath

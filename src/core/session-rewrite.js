@@ -1,10 +1,11 @@
 /**
- * 会话日志改写：header cwd（ADR-0007 方案 A）与
- * working-directory/change 状态事件 cwd（ADR-0017）。
+ * 会话日志改写：header cwd（ADR-0007 方案 A）、状态事件 cwd / 文件引用
+ * （ADR-0017）与跨客户端统一的环境归一化（SPEC v2.1 G-1/G-4）。
  *
- * header 改写只解压第一帧，其余帧字节原样拼接；只有当移植后 cwd 变化且
- * 源/目标平台不同时，才解压事件帧，仅重写 working-directory/change 的
- * `data.cwd`。其余事件内容保持不变。
+ * 唯一核心入口是 `rebindSessionBuffer`：一次 `scanFrames`、一趟事件行遍历，
+ * 同时完成 header 补丁、cwd / host / 文件引用 / auto 权限归一化。任何未发生
+ * 语义改写的事件行都保留原始字符串切片（VERBATIM 零漂移）；整份会话无需
+ * 改写时直接返回原 Buffer 引用（零重压、零拷贝）。
  */
 
 import { readFile, writeFile } from 'node:fs/promises'
@@ -63,11 +64,8 @@ function normalizeCwd(value, platform) {
     path = path.replace(/\\+$/, '')
     return path.length === 0 ? '\\' : path
   }
-  if (platform !== 'win32') {
-    const path = value.replace(/\/+$/, '')
-    return path.length === 0 ? '/' : path
-  }
-  return value
+  const path = value.replace(/\/+$/, '')
+  return path.length === 0 ? '/' : path
 }
 
 /**
@@ -136,22 +134,12 @@ export function mapSessionCwd(cwd, input) {
 }
 
 /**
- * 解析并校验首帧 header，返回帧列表与 header。
+ * 解压并校验第 0 帧 header（不再触发额外扫描）。
  * @param {Buffer} buffer
- * @returns {{
- *   frames: ReadonlyArray<{ start: number, end: number, length: number, checksum: boolean }>,
- *   first: { start: number, end: number, length: number, checksum: boolean },
- *   text: string,
- *   header: Record<string, any>
- * }}
+ * @param {{ start: number, end: number, length: number, checksum: boolean }} first
+ * @returns {Record<string, any>}
  */
-function decodeSessionHeader(buffer) {
-  const frames = scanFrames(buffer)
-  if (frames.length === 0) {
-    throw headerError('会话日志为空，缺少 header 帧', { reason: 'empty' })
-  }
-
-  const first = frames[0]
+function decodeFirstFrame(buffer, first) {
   let decoded
   try {
     decoded = zlib.zstdDecompressSync(buffer.subarray(first.start, first.end))
@@ -185,7 +173,7 @@ function decodeSessionHeader(buffer) {
       reason: 'not-session',
     })
   }
-  return { frames, first, text, header }
+  return header
 }
 
 /**
@@ -203,15 +191,25 @@ function assertCurrentVersion(header) {
 }
 
 /**
- * 改写会话首帧 header 的字段（cwd / id / parentSession），不触碰其余帧。
- * @param {Buffer} buffer 完整会话日志文件内容
- * @param {{ cwd?: string, id?: string, parentSession?: string }} patch 要覆盖的字段
- * @returns {Buffer} 新的会话日志内容
- * @throws {MoverError} 结构损坏或版本不是当前版本（跨版本应走 ADR-0007 方案 C）
+ * 解析并校验首帧 header，返回帧列表与 header。
+ * @param {Buffer} buffer
+ * @returns {{ frames: ReadonlyArray<{ start: number, end: number, length: number, checksum: boolean }>, first: any, header: Record<string, any> }}
  */
-export function rewriteSessionHeader(buffer, patch = {}) {
-  if (!Buffer.isBuffer(buffer)) {
-    throw headerError('rewriteSessionHeader 需要 Buffer 输入', { reason: 'not-buffer' })
+function decodeSessionHeader(buffer) {
+  const frames = scanFrames(buffer)
+  if (frames.length === 0) {
+    throw headerError('会话日志为空，缺少 header 帧', { reason: 'empty' })
+  }
+  return { frames, first: frames[0], header: decodeFirstFrame(buffer, frames[0]) }
+}
+
+/**
+ * 校验 headerPatch 字段类型（保持 rewriteSessionHeader 的既有报错语义）。
+ * @param {{ cwd?: any, id?: any, parentSession?: any }} patch
+ */
+function validateHeaderPatch(patch) {
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+    throw headerError('headerPatch 必须是对象', { reason: 'invalid-patch' })
   }
   if (patch.cwd !== undefined && (typeof patch.cwd !== 'string' || patch.cwd.length === 0)) {
     throw headerError('cwd 必须是非空字符串', { reason: 'invalid-cwd' })
@@ -225,31 +223,6 @@ export function rewriteSessionHeader(buffer, patch = {}) {
   ) {
     throw headerError('parentSession 必须是非空字符串', { reason: 'invalid-parent' })
   }
-
-  const { first, header } = decodeSessionHeader(buffer)
-  assertCurrentVersion(header)
-
-  if (patch.cwd !== undefined) header.cwd = patch.cwd
-  if (patch.id !== undefined) header.id = patch.id
-  if (patch.parentSession !== undefined) header.parentSession = patch.parentSession
-  const line = `${JSON.stringify(header)}\n`
-
-  const options = first.checksum
-    ? { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } }
-    : undefined
-  const newFirst = zlib.zstdCompressSync(Buffer.from(line, 'utf8'), options)
-
-  return Buffer.concat([newFirst, buffer.subarray(first.end)])
-}
-
-/**
- * 改写会话日志首帧 header 的 `cwd`，不触碰其余帧。
- * @param {Buffer} buffer 完整会话日志文件内容
- * @param {string} newCwd 目标平台绝对路径
- * @returns {Buffer} 新的会话日志内容
- */
-export function rewriteSessionCwd(buffer, newCwd) {
-  return rewriteSessionHeader(buffer, { cwd: newCwd })
 }
 
 /**
@@ -257,6 +230,7 @@ export function rewriteSessionCwd(buffer, newCwd) {
  * @param {string[]} lines 事件行（不含换行符）
  * @param {boolean} trailingNewline 原文是否以换行结尾
  * @param {number} targetBytes 单帧目标字节数
+ * @param {boolean} checksum
  * @returns {Buffer[]}
  */
 function packEventFrames(lines, trailingNewline, targetBytes, checksum) {
@@ -283,117 +257,14 @@ function packEventFrames(lines, trailingNewline, targetBytes, checksum) {
 }
 
 /**
- * 跨平台导入时改写 `working-directory/change` 事件的 `data.cwd`（ADR-0017）。
- *
- * - 首帧（header）原样保留，保证仍是单行 header；
- * - 事件帧整体解压后按行处理，只改目标事件，其余行内容不变；
- * - 无目标事件或没有值变化时返回原 Buffer（字节级不变）。
- *
- * @param {Buffer} buffer 完整会话日志文件内容
- * @param {{
- *   fromCwd?: string,
- *   toCwd: string,
- *   sourcePlatform: 'win32'|'darwin'|'linux',
- *   targetPlatform: 'win32'|'darwin'|'linux',
- *   chunkBytes?: number
- * }} input
- * @returns {{ buffer: Buffer, rewritten: number }}
- * @throws {MoverError} 结构损坏、版本不符或参数非法
+ * 压缩 header 帧。
+ * @param {Record<string, any>} header
+ * @param {boolean} checksum
+ * @returns {Buffer}
  */
-export function rewriteSessionWorkingDirectories(buffer, input = {}) {
-  if (!Buffer.isBuffer(buffer)) {
-    throw headerError('rewriteSessionWorkingDirectories 需要 Buffer 输入', {
-      reason: 'not-buffer',
-    })
-  }
-  const { fromCwd, toCwd, sourcePlatform, targetPlatform } = input
-  if (typeof toCwd !== 'string' || toCwd.length === 0) {
-    throw headerError('toCwd 必须是非空字符串', { reason: 'invalid-cwd' })
-  }
-  separatorFor(sourcePlatform)
-  separatorFor(targetPlatform)
-  const chunkBytes = input.chunkBytes ?? EVENT_FRAME_BYTES
-  if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0) {
-    throw headerError('chunkBytes 必须是正整数', { reason: 'invalid-chunk-size' })
-  }
-
-  const { frames, first, header } = decodeSessionHeader(buffer)
-  assertCurrentVersion(header)
-  if (frames.length === 1) return { buffer, rewritten: 0 }
-
-  const eventFrames = frames.slice(1)
-  const decoded = []
-  for (const frame of eventFrames) {
-    try {
-      decoded.push(zlib.zstdDecompressSync(buffer.subarray(frame.start, frame.end)))
-    } catch (error) {
-      throw frameError('事件帧解压失败', {
-        reason: 'decompress-failed',
-        offset: frame.start,
-        cause: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  const text = Buffer.concat(decoded).toString('utf8')
-  const trailingNewline = text.endsWith('\n')
-  const lines = text.split('\n')
-  if (trailingNewline) lines.pop()
-
-  let rewritten = 0
-  const nextLines = lines.map((line) => {
-    if (line.length === 0) return line
-    let event
-    try {
-      event = JSON.parse(line)
-    } catch {
-      return line
-    }
-    if (
-      event === null ||
-      typeof event !== 'object' ||
-      event.data === null ||
-      typeof event.data !== 'object'
-    ) {
-      return line
-    }
-    const isLegacy = event.type === 'working-directory/change'
-    // DSH 0.3.0 起 working-directory/change 已废弃，工作目录改由
-    // workspace-root/change 事件承载（见 ADR-0024）；旧事件仍需兼容 0.2.x 包。
-    const isWorkspaceRoot = event.type === 'workspace-root/change'
-    if (!isLegacy && !isWorkspaceRoot) return line
-    let changed = false
-    if (typeof event.data.cwd === 'string' && event.data.cwd.length > 0) {
-      const mapped = mapSessionCwd(event.data.cwd, {
-        fromCwd,
-        toCwd,
-        sourcePlatform,
-        targetPlatform,
-      })
-      if (mapped !== event.data.cwd) {
-        event.data.cwd = mapped
-        changed = true
-      }
-    }
-    // 方案 3A（ADR-0024）：data.cwd 始终映射到目标本机目录；data.host 是
-    // 源机远端（如 SSH）执行句柄，迁移包不携带凭据/主机配置，必须剥离以
-    // 回落目标本机执行，绝不能把 host.cwd 当作本机路径改写。
-    if (isWorkspaceRoot && event.data.host !== undefined) {
-      delete event.data.host
-      changed = true
-    }
-    if (!changed) return line
-    rewritten += 1
-    return JSON.stringify(event)
-  })
-
-  if (rewritten === 0) return { buffer, rewritten: 0 }
-
-  const eventFramesOut = packEventFrames(nextLines, trailingNewline, chunkBytes, eventFrames[0].checksum)
-  return {
-    buffer: Buffer.concat([buffer.subarray(first.start, first.end), ...eventFramesOut]),
-    rewritten,
-  }
+function packHeaderFrame(header, checksum) {
+  const options = checksum ? { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } } : undefined
+  return zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(header)}\n`, 'utf8'), options)
 }
 
 /**
@@ -432,22 +303,126 @@ function relativeUnderRoot(value, root, platform) {
 }
 
 /**
- * 统一的事件行重写：首帧原样保留，事件帧按行解压/变换/重压。
- * @param {Buffer} buffer
- * @param {(event: Record<string, any>) => boolean} transform 返回 true 表示事件被改写
- * @param {number} [chunkBytes]
- * @returns {{ buffer: Buffer, rewritten: number }}
+ * 判断事件类型是否为携带 `data.meta.cwd` 的工具事件（含 PTC 派发事件族）。
+ * @param {unknown} type
+ * @returns {boolean}
  */
-function rewriteEventLines(buffer, transform, chunkBytes = EVENT_FRAME_BYTES) {
+function isToolCwdEvent(type) {
+  return (
+    type === 'tool/call' ||
+    type === 'tool/result' ||
+    type === 'tool/ptc-dispatch' ||
+    String(type).startsWith('tool/ptc-dispatch/') ||
+    String(type).startsWith('tool/ptc-dispatch:')
+  )
+}
+
+/**
+ * 单趟会话重绑定管道（SPEC v2.1 §5 / DESIGN.md §5）。
+ *
+ * @param {Buffer} buffer 完整会话日志（zstd 帧序列）
+ * @param {{
+ *   headerPatch?: { cwd?: string, id?: string, parentSession?: string },
+ *   fromCwd?: string,
+ *   toCwd?: string,
+ *   sourcePlatform?: string,
+ *   targetPlatform?: string,
+ *   rewriteWorkingDirs?: boolean,
+ *   rewriteFileRefs?: boolean,
+ *   localizeEnv?: boolean,
+ *   stripRemoteHost?: boolean,
+ *   normalizeAutoPermissions?: boolean,
+ *   chunkBytes?: number,
+ *   scanFramesFn?: typeof scanFrames,
+ *   repair?: { sessionCwd?: string, exists?: (relativePosix: string) => boolean }
+ * }} [options]
+ * @returns {{
+ *   buffer: Buffer,
+ *   headerChanged: boolean,
+ *   cwdEventsRewritten: number,
+ *   fileRefsRewritten: number,
+ *   agentStateNormalized: number,
+ *   totalRewritten: number
+ * }}
+ */
+export function rebindSessionBuffer(buffer, options = {}) {
   if (!Buffer.isBuffer(buffer)) {
     throw headerError('会话改写需要 Buffer 输入', { reason: 'not-buffer' })
   }
+  if (typeof options !== 'object' || options === null) {
+    throw headerError('options 必须是对象', { reason: 'invalid-options' })
+  }
+  const scanFramesFn = typeof options.scanFramesFn === 'function' ? options.scanFramesFn : scanFrames
+  const chunkBytes = options.chunkBytes ?? EVENT_FRAME_BYTES
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0) {
     throw headerError('chunkBytes 必须是正整数', { reason: 'invalid-chunk-size' })
   }
-  const { frames, first, header } = decodeSessionHeader(buffer)
+
+  const repair =
+    options.repair !== undefined && options.repair !== null && typeof options.repair === 'object'
+      ? options.repair
+      : undefined
+  const repairCwd = repair !== undefined && typeof repair.sessionCwd === 'string' ? repair.sessionCwd : ''
+  if (repair !== undefined && repairCwd.length === 0) {
+    throw headerError('sessionCwd 必须是非空字符串', { reason: 'invalid-cwd' })
+  }
+  const repairExists = repair !== undefined && typeof repair.exists === 'function' ? repair.exists : undefined
+
+  const rewriteWorkingDirs = options.rewriteWorkingDirs === true
+  const rewriteFileRefs = options.rewriteFileRefs === true
+  const localizeEnv = options.localizeEnv === true
+  const stripRemoteHost =
+    options.stripRemoteHost === undefined ? localizeEnv : options.stripRemoteHost === true
+  const normalizeAutoPermissions =
+    options.normalizeAutoPermissions === undefined
+      ? localizeEnv || repair !== undefined
+      : options.normalizeAutoPermissions === true
+
+  const usesCwdMapping = rewriteWorkingDirs || rewriteFileRefs
+  if (usesCwdMapping) {
+    if (typeof options.toCwd !== 'string' || options.toCwd.length === 0) {
+      throw headerError('toCwd 必须是非空字符串', { reason: 'invalid-cwd' })
+    }
+    separatorFor(options.sourcePlatform)
+    separatorFor(options.targetPlatform)
+  }
+
+  const headerPatch = options.headerPatch ?? {}
+  validateHeaderPatch(headerPatch)
+
+  const anyEventRule =
+    rewriteWorkingDirs || rewriteFileRefs || stripRemoteHost || normalizeAutoPermissions || repair !== undefined
+
+  // 单次帧扫描：整次调用仅对输入 buffer 执行这一次 scanFrames。
+  const frames = scanFramesFn(buffer)
+  if (frames.length === 0) {
+    throw headerError('会话日志为空，缺少 header 帧', { reason: 'empty' })
+  }
+  const header = decodeFirstFrame(buffer, frames[0])
   assertCurrentVersion(header)
-  if (frames.length === 1) return { buffer, rewritten: 0 }
+
+  let headerChanged = false
+  for (const key of ['cwd', 'id', 'parentSession']) {
+    if (headerPatch[key] !== undefined && header[key] !== headerPatch[key]) {
+      header[key] = headerPatch[key]
+      headerChanged = true
+    }
+  }
+
+  const zero = {
+    cwdEventsRewritten: 0,
+    fileRefsRewritten: 0,
+    agentStateNormalized: 0,
+    totalRewritten: 0,
+  }
+
+  // 纯 header 快速路径：不触碰事件帧字节。
+  if (!anyEventRule || frames.length === 1) {
+    if (!headerChanged) return { buffer, headerChanged: false, ...zero }
+    const firstFrame = packHeaderFrame(header, frames[0].checksum)
+    const out = Buffer.concat([firstFrame, buffer.subarray(frames[0].end)])
+    return { buffer: out, headerChanged: true, ...zero }
+  }
 
   const eventFrames = frames.slice(1)
   const decoded = []
@@ -465,43 +440,359 @@ function rewriteEventLines(buffer, transform, chunkBytes = EVENT_FRAME_BYTES) {
 
   const text = Buffer.concat(decoded).toString('utf8')
   const trailingNewline = text.endsWith('\n')
-  const lines = text.split('\n')
-  if (trailingNewline) lines.pop()
+  let rawLines
+  if (text.length === 0) {
+    rawLines = []
+  } else {
+    rawLines = text.split('\n')
+    if (trailingNewline) rawLines.pop()
+  }
 
-  let rewritten = 0
-  const nextLines = lines.map((line) => {
+  // auto 权限预扫（仅在需要权限归一化时）：仅当会话出现 permission/preset=auto 才动三件套。
+  let hasAutoPreset = false
+  if (normalizeAutoPermissions) {
+    for (const line of rawLines) {
+      if (line.length === 0 || !line.includes('permission/preset')) continue
+      let event
+      try {
+        event = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (event?.type === 'permission/preset' && event.data?.preset === 'auto') {
+        hasAutoPreset = true
+        break
+      }
+    }
+  }
+
+  const sourcePlatform = options.sourcePlatform
+  const targetPlatform = options.targetPlatform
+  const fromCwd = options.fromCwd
+  const toCwd = options.toCwd
+  const targetNormalized = usesCwdMapping ? normalizeCwd(toCwd, targetPlatform) : ''
+  const mapCwd = (value) =>
+    mapSessionCwd(value, { fromCwd, toCwd, sourcePlatform, targetPlatform })
+
+  let cwdEventsRewritten = 0
+  let fileRefsRewritten = 0
+  let agentStateNormalized = 0
+  let totalRewritten = 0
+
+  const nextLines = rawLines.map((line) => {
     if (line.length === 0) return line
+
+    // 轻量预筛：仅当行内出现相关事件类型子串时才 JSON.parse。
+    let candidate = false
+    if (rewriteWorkingDirs || stripRemoteHost) {
+      if (line.includes('working-directory/change') || line.includes('workspace-root/change')) {
+        candidate = true
+      }
+    }
+    if (!candidate && rewriteFileRefs) {
+      if (line.includes('deliverables/presented') || line.includes('tool/')) candidate = true
+    }
+    if (!candidate && repair !== undefined) {
+      if (
+        line.includes('deliverables/presented') ||
+        line.includes('working-directory/change') ||
+        line.includes('workspace-root/change') ||
+        line.includes('tool/')
+      ) {
+        candidate = true
+      }
+    }
+    if (!candidate && normalizeAutoPermissions && hasAutoPreset) {
+      if (
+        line.includes('permission/preset') ||
+        line.includes('sandbox/mode') ||
+        line.includes('approval/policy')
+      ) {
+        candidate = true
+      }
+    }
+    if (!candidate) return line
+
     let event
     try {
       event = JSON.parse(line)
     } catch {
       return line
     }
-    if (event === null || typeof event !== 'object') return line
-    if (transform(event) !== true) return line
-    rewritten += 1
+    if (event === null || typeof event !== 'object' || Array.isArray(event)) return line
+
+    const type = event.type
+    const data = event.data
+    let changed = false
+    let cwdTouched = false
+    let fileTouched = false
+    let agentTouched = false
+
+    if (rewriteWorkingDirs && (type === 'working-directory/change' || type === 'workspace-root/change')) {
+      if (data && typeof data === 'object' && typeof data.cwd === 'string' && data.cwd.length > 0) {
+        const mapped = mapCwd(data.cwd)
+        if (mapped !== data.cwd) {
+          data.cwd = mapped
+          changed = true
+          cwdTouched = true
+        }
+      }
+    }
+
+    if (stripRemoteHost && type === 'workspace-root/change' && data && typeof data === 'object') {
+      if (Object.hasOwn(data, 'host')) {
+        delete data.host
+        changed = true
+        cwdTouched = true
+      }
+    }
+
+    if (repair !== undefined && (type === 'working-directory/change' || type === 'workspace-root/change')) {
+      const cwd = data?.cwd
+      if (
+        typeof cwd === 'string' &&
+        cwd.length > 0 &&
+        cwd !== repairCwd &&
+        (isAbsolutePath(cwd, 'win32') || isAbsolutePath(cwd, 'linux'))
+      ) {
+        data.cwd = repairCwd
+        changed = true
+        cwdTouched = true
+      }
+    }
+
+    if (rewriteFileRefs && type === 'deliverables/presented') {
+      const files = data?.files
+      if (Array.isArray(files)) {
+        for (const file of files) {
+          if (!file || typeof file.path !== 'string' || file.path.length === 0) continue
+          const path = file.path
+          let relative
+          if (isAbsolutePath(path, sourcePlatform)) {
+            relative = relativeUnderRoot(path, fromCwd ?? '', sourcePlatform)
+          }
+          if (
+            (relative === undefined || relative.length === 0) &&
+            isAbsolutePath(path, targetPlatform)
+          ) {
+            relative = relativeUnderRoot(path, targetNormalized, targetPlatform)
+          }
+          if (relative !== undefined && relative.length > 0 && relative !== path) {
+            file.path = relative
+            changed = true
+            fileTouched = true
+          }
+        }
+      }
+    }
+
+    if (rewriteFileRefs && isToolCwdEvent(type)) {
+      const meta = data?.meta
+      if (meta && typeof meta === 'object' && typeof meta.cwd === 'string' && meta.cwd.length > 0) {
+        const mapped = mapCwd(meta.cwd)
+        if (mapped !== meta.cwd) {
+          meta.cwd = mapped
+          changed = true
+          fileTouched = true
+        }
+      }
+    }
+
+    if (repair !== undefined && type === 'deliverables/presented' && repairExists !== undefined) {
+      const files = data?.files
+      if (Array.isArray(files)) {
+        for (const file of files) {
+          if (!file || typeof file.path !== 'string' || file.path.length === 0) continue
+          const path = file.path
+          if (!isAbsolutePath(path, 'win32') && !isAbsolutePath(path, 'linux')) continue
+          const segments = path
+            .replace(/\\/g, '/')
+            .split('/')
+            .filter((segment) => segment.length > 0)
+          let start = 0
+          if (segments.length > 0 && /^[A-Za-z]:$/.test(segments[0])) start = 1
+          let relative
+          for (let index = start; index < segments.length; index += 1) {
+            const candidate = segments.slice(index).join('/')
+            if (repairExists(candidate)) {
+              relative = candidate
+              break
+            }
+          }
+          if (relative !== undefined && relative !== path) {
+            file.path = relative
+            changed = true
+            fileTouched = true
+          }
+        }
+      }
+    }
+
+    if (repair !== undefined && isToolCwdEvent(type)) {
+      const meta = data?.meta
+      if (
+        meta &&
+        typeof meta === 'object' &&
+        typeof meta.cwd === 'string' &&
+        meta.cwd.length > 0 &&
+        meta.cwd !== repairCwd &&
+        (isAbsolutePath(meta.cwd, 'win32') || isAbsolutePath(meta.cwd, 'linux'))
+      ) {
+        meta.cwd = repairCwd
+        changed = true
+        fileTouched = true
+      }
+    }
+
+    if (normalizeAutoPermissions && hasAutoPreset && data && typeof data === 'object') {
+      if (type === 'permission/preset' && data.preset === 'auto') {
+        data.preset = 'workspace-write'
+        changed = true
+        agentTouched = true
+      }
+      if (type === 'sandbox/mode' && data.mode === 'danger-full-access') {
+        data.mode = 'workspace-write'
+        changed = true
+        agentTouched = true
+      }
+      if (type === 'approval/policy' && data.policy === 'never') {
+        data.policy = 'ask'
+        changed = true
+        agentTouched = true
+      }
+    }
+
+    if (!changed) return line
+    totalRewritten += 1
+    if (cwdTouched) cwdEventsRewritten += 1
+    if (fileTouched) fileRefsRewritten += 1
+    if (agentTouched) agentStateNormalized += 1
     return JSON.stringify(event)
   })
 
-  if (rewritten === 0) return { buffer, rewritten: 0 }
-  const eventFramesOut = packEventFrames(
-    nextLines,
-    trailingNewline,
-    chunkBytes,
-    eventFrames[0].checksum,
-  )
-  return {
-    buffer: Buffer.concat([buffer.subarray(first.start, first.end), ...eventFramesOut]),
-    rewritten,
+  const result = {
+    headerChanged,
+    cwdEventsRewritten,
+    fileRefsRewritten,
+    agentStateNormalized,
+    totalRewritten,
   }
+
+  if (!headerChanged && totalRewritten === 0) {
+    return { buffer, ...result }
+  }
+
+  const firstFrame = headerChanged
+    ? packHeaderFrame(header, frames[0].checksum)
+    : buffer.subarray(frames[0].start, frames[0].end)
+
+  let outBuffer
+  if (totalRewritten === 0) {
+    outBuffer = Buffer.concat([firstFrame, buffer.subarray(frames[0].end)])
+  } else {
+    const eventFramesOut = packEventFrames(nextLines, trailingNewline, chunkBytes, eventFrames[0].checksum)
+    outBuffer = Buffer.concat([firstFrame, ...eventFramesOut])
+
+    // 写后自检：输出必须仍可正常扫描/解压，且总行数 === header + 原始事件行数。
+    let verifyFrames
+    try {
+      verifyFrames = scanFrames(outBuffer)
+    } catch (error) {
+      throw frameError('重压后的会话帧不可扫描', {
+        reason: 'post-verify-scan-failed',
+        cause: error instanceof Error ? error.message : String(error),
+      })
+    }
+    const verifyDecoded = []
+    for (const frame of verifyFrames) {
+      try {
+        verifyDecoded.push(zlib.zstdDecompressSync(outBuffer.subarray(frame.start, frame.end)))
+      } catch (error) {
+        throw frameError('重压后的会话帧解压失败', {
+          reason: 'post-verify-decompress-failed',
+          cause: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    const verifyText = Buffer.concat(verifyDecoded).toString('utf8')
+    let verifyLines = verifyText.length === 0 ? [] : verifyText.split('\n')
+    if (verifyLines.length > 0 && verifyLines[verifyLines.length - 1] === '') verifyLines.pop()
+    if (verifyLines.length !== 1 + rawLines.length) {
+      throw frameError('重压后的会话行数不一致', {
+        reason: 'post-verify-line-count',
+        expected: 1 + rawLines.length,
+        actual: verifyLines.length,
+      })
+    }
+  }
+
+  return { buffer: outBuffer, ...result }
 }
 
 /**
- * 跨平台/重定位导入时改写结构化文件引用路径（ADR-0017 补充）：
+ * 改写会话首帧 header 的字段（cwd / id / parentSession），不触碰其余帧。
+ * 兼容包装：委托 `rebindSessionBuffer`。
+ * @param {Buffer} buffer 完整会话日志文件内容
+ * @param {{ cwd?: string, id?: string, parentSession?: string }} patch 要覆盖的字段
+ * @returns {Buffer} 新的会话日志内容
+ * @throws {MoverError} 结构损坏或版本不是当前版本（跨版本应走 ADR-0007 方案 C）
+ */
+export function rewriteSessionHeader(buffer, patch = {}) {
+  if (!Buffer.isBuffer(buffer)) {
+    throw headerError('rewriteSessionHeader 需要 Buffer 输入', { reason: 'not-buffer' })
+  }
+  const result = rebindSessionBuffer(buffer, { headerPatch: patch })
+  return result.buffer
+}
+
+/**
+ * 改写会话日志首帧 header 的 `cwd`，不触碰其余帧。
+ * @param {Buffer} buffer 完整会话日志文件内容
+ * @param {string} newCwd 目标平台绝对路径
+ * @returns {Buffer} 新的会话日志内容
+ */
+export function rewriteSessionCwd(buffer, newCwd) {
+  return rewriteSessionHeader(buffer, { cwd: newCwd })
+}
+
+/**
+ * 跨平台导入时改写 `working-directory/change` / `workspace-root/change` 的
+ * `data.cwd` 并剥离远端 `data.host`（ADR-0017 / ADR-0024）。兼容包装。
  *
- * - `deliverables/presented` 的 `data.files[].path`：源根下绝对路径 → 工作区相对 POSIX 路径，
- *   保证 DSH 的 `/api/present.open` 在新 cwd 下仍可解析；
- * - `tool/result`/`tool/call` 的 `data.meta.cwd`：源根 cwd → 目标 cwd；
+ * @param {Buffer} buffer 完整会话日志文件内容
+ * @param {{
+ *   fromCwd?: string,
+ *   toCwd: string,
+ *   sourcePlatform: 'win32'|'darwin'|'linux',
+ *   targetPlatform: 'win32'|'darwin'|'linux',
+ *   chunkBytes?: number
+ * }} input
+ * @returns {{ buffer: Buffer, rewritten: number }}
+ */
+export function rewriteSessionWorkingDirectories(buffer, input = {}) {
+  if (!Buffer.isBuffer(buffer)) {
+    throw headerError('rewriteSessionWorkingDirectories 需要 Buffer 输入', {
+      reason: 'not-buffer',
+    })
+  }
+  const result = rebindSessionBuffer(buffer, {
+    rewriteWorkingDirs: true,
+    stripRemoteHost: true,
+    normalizeAutoPermissions: false,
+    fromCwd: input.fromCwd,
+    toCwd: input.toCwd,
+    sourcePlatform: input.sourcePlatform,
+    targetPlatform: input.targetPlatform,
+    chunkBytes: input.chunkBytes,
+  })
+  return { buffer: result.buffer, rewritten: result.cwdEventsRewritten }
+}
+
+/**
+ * 跨平台/重定位导入时改写结构化文件引用路径（ADR-0017 补充）。兼容包装：
+ *
+ * - `deliverables/presented` 的 `data.files[].path`：源根下绝对路径 → 工作区相对 POSIX 路径；
+ * - `tool/result`/`tool/call`/`tool/ptc-dispatch*` 的 `data.meta.cwd`：源根 cwd → 目标 cwd；
  * - 历史消息正文里的路径文本不改（沿用 ADR-0001 Q4）。
  *
  * @param {Buffer} buffer
@@ -515,68 +806,21 @@ function rewriteEventLines(buffer, transform, chunkBytes = EVENT_FRAME_BYTES) {
  * @returns {{ buffer: Buffer, rewritten: number }}
  */
 export function rewriteSessionFileReferences(buffer, input = {}) {
-  const { fromCwd, toCwd, sourcePlatform, targetPlatform } = input
-  if (typeof toCwd !== 'string' || toCwd.length === 0) {
-    throw headerError('toCwd 必须是非空字符串', { reason: 'invalid-cwd' })
-  }
-  separatorFor(sourcePlatform)
-  separatorFor(targetPlatform)
-  const target = normalizeCwd(toCwd, targetPlatform)
-
-  return rewriteEventLines(
-    buffer,
-    (event) => {
-      let changed = false
-
-      if (event.type === 'deliverables/presented') {
-        const files = event.data?.files
-        if (Array.isArray(files)) {
-          for (const file of files) {
-            if (!file || typeof file.path !== 'string' || file.path.length === 0) continue
-            const path = file.path
-            let relative
-            if (isAbsolutePath(path, sourcePlatform)) {
-              relative = relativeUnderRoot(path, fromCwd ?? '', sourcePlatform)
-            }
-            if (
-              (relative === undefined || relative.length === 0) &&
-              isAbsolutePath(path, targetPlatform)
-            ) {
-              relative = relativeUnderRoot(path, target, targetPlatform)
-            }
-            if (relative !== undefined && relative.length > 0 && relative !== path) {
-              file.path = relative
-              changed = true
-            }
-          }
-        }
-      } else if (event.type === 'tool/result' || event.type === 'tool/call') {
-        const meta = event.data?.meta
-        if (meta && typeof meta.cwd === 'string' && meta.cwd.length > 0) {
-          const mapped = mapSessionCwd(meta.cwd, {
-            fromCwd,
-            toCwd,
-            sourcePlatform,
-            targetPlatform,
-          })
-          if (mapped !== meta.cwd) {
-            meta.cwd = mapped
-            changed = true
-          }
-        }
-      }
-
-      return changed
-    },
-    input.chunkBytes ?? EVENT_FRAME_BYTES,
-  )
+  const result = rebindSessionBuffer(buffer, {
+    rewriteFileRefs: true,
+    normalizeAutoPermissions: false,
+    fromCwd: input.fromCwd,
+    toCwd: input.toCwd,
+    sourcePlatform: input.sourcePlatform,
+    targetPlatform: input.targetPlatform,
+    chunkBytes: input.chunkBytes,
+  })
+  return { buffer: result.buffer, rewritten: result.fileRefsRewritten }
 }
 
 /**
- * 跨平台导入时归一化会话的权限状态（ADR-0017 补充二）：
+ * 跨平台导入时归一化会话的权限状态（ADR-0017 补充二）。兼容包装：
  *
- * 源机器可能启用目标 profile 不存在的 `auto` 权限预设；DSH 恢复会话时
- * `cannot restore preset "auto" without its active integration`，会话不可用。
  * 仅当会话里出现 `permission/preset = auto` 时：
  * - `permission/preset` 的 auto → `workspace-write`；
  * - `sandbox/mode` 的 danger-full-access → `workspace-write`；
@@ -587,62 +831,12 @@ export function rewriteSessionFileReferences(buffer, input = {}) {
  * @returns {{ buffer: Buffer, rewritten: number }}
  */
 export function normalizeSessionAgentState(buffer, input = {}) {
-  const preset =
-    typeof input.preset === 'string' && input.preset.length > 0 ? input.preset : 'workspace-write'
-  const sandbox =
-    typeof input.sandbox === 'string' && input.sandbox.length > 0
-      ? input.sandbox
-      : 'workspace-write'
-
-  // 先判断是否存在 auto 预设；没有时不触碰任何事件字节（同平台/普通会话零改动）。
-  if (!Buffer.isBuffer(buffer)) {
-    throw headerError('会话改写需要 Buffer 输入', { reason: 'not-buffer' })
-  }
-  const frames = scanFrames(buffer)
-  let hasAuto = false
-  for (const frame of frames.slice(1)) {
-    let text
-    try {
-      text = zlib.zstdDecompressSync(buffer.subarray(frame.start, frame.end)).toString('utf8')
-    } catch {
-      continue
-    }
-    for (const line of text.split('\n')) {
-      if (line.length === 0) continue
-      try {
-        const event = JSON.parse(line)
-        if (event?.type === 'permission/preset' && event.data?.preset === 'auto') {
-          hasAuto = true
-          break
-        }
-      } catch {
-        // 非 JSON 行忽略
-      }
-    }
-    if (hasAuto) break
-  }
-  if (!hasAuto) return { buffer, rewritten: 0 }
-
-  return rewriteEventLines(
-    buffer,
-    (event) => {
-      let changed = false
-      if (event.type === 'permission/preset' && event.data?.preset === 'auto') {
-        event.data.preset = preset
-        changed = true
-      }
-      if (event.type === 'sandbox/mode' && event.data?.mode === 'danger-full-access') {
-        event.data.mode = sandbox
-        changed = true
-      }
-      if (event.type === 'approval/policy' && event.data?.policy === 'never') {
-        event.data.policy = 'ask'
-        changed = true
-      }
-      return changed
-    },
-    input.chunkBytes ?? EVENT_FRAME_BYTES,
-  )
+  const result = rebindSessionBuffer(buffer, {
+    normalizeAutoPermissions: true,
+    stripRemoteHost: false,
+    chunkBytes: input.chunkBytes,
+  })
+  return { buffer: result.buffer, rewritten: result.agentStateNormalized }
 }
 
 /**
@@ -650,8 +844,10 @@ export function normalizeSessionAgentState(buffer, input = {}) {
  *
  * - `deliverables/presented`：绝对且目标端不存在的路径，按最长后缀在 `sessionCwd`
  *   下查找真实文件，命中后写成工作区相对 POSIX 路径；
- * - `tool/result`/`tool/call` 的 `meta.cwd` 与 `working-directory/change` 的 `cwd`：
- *   绝对且不等于 `sessionCwd` 时改为 `sessionCwd`。
+ * - `tool/result`/`tool/call`/`tool/ptc-dispatch*` 的 `meta.cwd` 与
+ *   `working-directory/change` / `workspace-root/change` 的 `cwd`：
+ *   绝对且不等于 `sessionCwd` 时改为 `sessionCwd`；
+ * - 同时归一化 auto 权限三件套，但 **原样保留** 本机 `workspace-root/change.data.host`。
  *
  * @param {Buffer} buffer
  * @param {{
@@ -666,76 +862,13 @@ export function repairSessionFileReferences(buffer, input = {}) {
   if (sessionCwd.length === 0) {
     throw headerError('sessionCwd 必须是非空字符串', { reason: 'invalid-cwd' })
   }
-  const exists = typeof input.exists === 'function' ? input.exists : undefined
-
-  return rewriteEventLines(
-    buffer,
-    (event) => {
-      let changed = false
-
-      if (event.type === 'deliverables/presented' && exists !== undefined) {
-        const files = event.data?.files
-        if (Array.isArray(files)) {
-          for (const file of files) {
-            if (!file || typeof file.path !== 'string' || file.path.length === 0) continue
-            const path = file.path
-            if (!isAbsolutePath(path, 'win32') && !isAbsolutePath(path, 'linux')) continue
-            const segments = path
-              .replace(/\\/g, '/')
-              .split('/')
-              .filter((segment) => segment.length > 0)
-            let start = 0
-            if (segments.length > 0 && /^[A-Za-z]:$/.test(segments[0])) start = 1
-            let relative
-            for (let index = start; index < segments.length; index += 1) {
-              const candidate = segments.slice(index).join('/')
-              if (exists(candidate)) {
-                relative = candidate
-                break
-              }
-            }
-            if (relative !== undefined && relative !== path) {
-              file.path = relative
-              changed = true
-            }
-          }
-        }
-      }
-
-      if (
-        event.type === 'working-directory/change' ||
-        event.type === 'workspace-root/change'
-      ) {
-        const cwd = event.data?.cwd
-        if (
-          typeof cwd === 'string' &&
-          cwd.length > 0 &&
-          cwd !== sessionCwd &&
-          (isAbsolutePath(cwd, 'win32') || isAbsolutePath(cwd, 'linux'))
-        ) {
-          event.data.cwd = sessionCwd
-          changed = true
-        }
-      }
-
-      if (event.type === 'tool/result' || event.type === 'tool/call') {
-        const meta = event.data?.meta
-        if (
-          meta &&
-          typeof meta.cwd === 'string' &&
-          meta.cwd.length > 0 &&
-          meta.cwd !== sessionCwd &&
-          (isAbsolutePath(meta.cwd, 'win32') || isAbsolutePath(meta.cwd, 'linux'))
-        ) {
-          meta.cwd = sessionCwd
-          changed = true
-        }
-      }
-
-      return changed
-    },
-    input.chunkBytes ?? EVENT_FRAME_BYTES,
-  )
+  const result = rebindSessionBuffer(buffer, {
+    repair: { sessionCwd, exists: input.exists },
+    normalizeAutoPermissions: true,
+    stripRemoteHost: false,
+    chunkBytes: input.chunkBytes,
+  })
+  return { buffer: result.buffer, rewritten: result.totalRewritten }
 }
 
 /**

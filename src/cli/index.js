@@ -26,7 +26,6 @@ import {
   listZip,
   parseManifest,
   planExport,
-  normalizeSessionAgentState,
   readSessionHeaderFromBuffer,
   repairSessionFileReferences,
   readZipEntry,
@@ -459,18 +458,10 @@ async function cmdRepair(options) {
         failed += 1
         continue
       }
-      let normalized
-      try {
-        normalized = normalizeSessionAgentState(result.buffer)
-      } catch {
-        failed += 1
-        continue
-      }
-      const rewritten = result.rewritten + normalized.rewritten
+      const rewritten = result.rewritten
       if (rewritten === 0) continue
       changedSessions += 1
       repaired += rewritten
-      result = { buffer: normalized.buffer, rewritten }
       if (options['dry-run'] === true) {
         console.log(`[dry-run] ${id}: 将改写 ${result.rewritten} 处（${file}）`)
         continue

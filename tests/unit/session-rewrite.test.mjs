@@ -15,6 +15,7 @@ import {
   rewriteSessionFileReferences,
   repairSessionFileReferences,
   normalizeSessionAgentState,
+  rebindSessionBuffer,
   readSessionHeaderFromBuffer,
 } from '../../src/core/session-rewrite.js'
 import { scanFrames } from '../../src/core/zstd-frames.js'
@@ -570,4 +571,299 @@ test('normalizeSessionAgentState 归一化 auto 权限预设', () => {
   const plainResult = normalizeSessionAgentState(plain)
   assert.equal(plainResult.rewritten, 0)
   assert.deepEqual(plainResult.buffer, plain)
+})
+
+// ---- G-4：单趟会话重绑定管道（I-40 / P-09 / P-10） ----
+
+test('I-40：rebindSessionBuffer 单趟扫描完成全部目标改写且 VERBATIM 行逐字节无漂移', () => {
+  const header = {
+    type: 'session',
+    version: 4,
+    id: 'session-old',
+    cwd: 'F:\\old\\project',
+    createdAt: 1700000000000,
+    isSeeded: true,
+    delegationDepth: 2,
+    origin: 'subagent',
+    agentPreset: 'plan',
+  }
+  const verbatimLines = [
+    '{"type":"user/message","seq":20,"data":{"text":"F:\\\\old\\\\project\\\\src\\\\a.js 是源路径文本"}}',
+    '{ "seq" : 21 , "data" : { "text" : "working-directory/change permission/preset auto" } , "type" : "assistant/message" }',
+    '{"type":"tool/result","seq":22,"data":{"output":"workspace-root/change host cwd F:\\\\old\\\\project"}}',
+    '{"type":"reasoning/summary","seq":23,"data":{"text":"tool/call tool/result deliverables/presented"}}',
+    '{ "type": "plugin:my-ext/custom", "seq": 24, "data": { "cwd": "F:\\\\old\\\\project\\\\src", "host": { "id": "keep" } } }',
+  ]
+  const rewriteEvents = [
+    { type: 'working-directory/change', seq: 1, data: { cwd: 'F:\\old\\project\\src' } },
+    {
+      type: 'workspace-root/change',
+      seq: 2,
+      data: { cwd: 'F:\\old\\project\\src', host: { id: 'ssh-prod', cwd: '/srv/app' } },
+    },
+    {
+      type: 'deliverables/presented',
+      seq: 3,
+      data: {
+        files: [
+          { path: 'F:\\old\\project\\docs\\a.md' },
+          { path: 'F:\\old\\project\\AGENTS.md' },
+          { path: 'docs/rel.md' },
+        ],
+      },
+    },
+    { type: 'tool/call', seq: 4, data: { meta: { cwd: 'F:\\old\\project\\src' } } },
+    { type: 'tool/result', seq: 5, data: { meta: { cwd: 'F:\\old\\project' } } },
+    { type: 'tool/ptc-dispatch', seq: 6, data: { meta: { cwd: 'F:\\old\\project\\lib' } } },
+    { type: 'tool/ptc-dispatch/run', seq: 7, data: { meta: { cwd: 'F:\\old\\project\\bin' } } },
+    { type: 'permission/preset', seq: 8, data: { preset: 'auto' } },
+    { type: 'sandbox/mode', seq: 9, data: { mode: 'danger-full-access' } },
+    { type: 'approval/policy', seq: 10, data: { policy: 'never' } },
+  ]
+  const rawLineStrings = [
+    JSON.stringify(header),
+    ...rewriteEvents.map((event) => JSON.stringify(event)),
+    ...verbatimLines,
+  ]
+  const buffer = Buffer.concat(
+    rawLineStrings.map((line) =>
+      zstd(`${line}\n`, { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } }),
+    ),
+  )
+  const originalRawLines = decodeLines(buffer)
+  let scans = 0
+  const result = rebindSessionBuffer(buffer, {
+    headerPatch: { cwd: '/home/me/project', id: 'session-new', parentSession: 'session-parent' },
+    fromCwd: 'F:\\old\\project',
+    toCwd: '/home/me/project',
+    sourcePlatform: 'win32',
+    targetPlatform: 'linux',
+    rewriteWorkingDirs: true,
+    rewriteFileRefs: true,
+    localizeEnv: true,
+    scanFramesFn: (input) => {
+      scans += 1
+      return scanFrames(input)
+    },
+  })
+  assert.equal(scans, 1, '整次调用只允许 1 次 scanFrames')
+  assert.notEqual(result.buffer, buffer)
+  assert.equal(result.headerChanged, true)
+  assert.equal(result.cwdEventsRewritten, 2)
+  assert.equal(result.fileRefsRewritten, 5)
+  assert.equal(result.agentStateNormalized, 3)
+  assert.equal(result.totalRewritten, 10)
+
+  const outFrames = scanFrames(result.buffer)
+  for (const frame of outFrames) assert.equal(frame.checksum, true, '输出帧继承 checksum 标志')
+  const outLines = decodeLines(result.buffer)
+  assert.equal(outLines.length, originalRawLines.length, '事件行数不变')
+  assert.ok(outFrames.length >= 2, '输出仍为 header 帧 + 事件帧')
+
+  const rewrittenHeader = JSON.parse(outLines[0])
+  assert.equal(rewrittenHeader.cwd, '/home/me/project')
+  assert.equal(rewrittenHeader.id, 'session-new')
+  assert.equal(rewrittenHeader.parentSession, 'session-parent')
+  assert.equal(rewrittenHeader.origin, 'subagent')
+  assert.equal(rewrittenHeader.agentPreset, 'plan')
+  assert.equal(rewrittenHeader.isSeeded, true)
+  assert.equal(rewrittenHeader.delegationDepth, 2)
+  assert.equal(rewrittenHeader.createdAt, 1700000000000)
+
+  const bySeq = new Map(outLines.slice(1).map((line) => {
+    const event = JSON.parse(line)
+    return [event.seq, event]
+  }))
+  assert.equal(bySeq.get(1).data.cwd, '/home/me/project/src')
+  assert.equal(bySeq.get(2).data.cwd, '/home/me/project/src')
+  assert.equal(Object.hasOwn(bySeq.get(2).data, 'host'), false)
+  assert.deepEqual(
+    bySeq.get(3).data.files.map((file) => file.path),
+    ['docs/a.md', 'AGENTS.md', 'docs/rel.md'],
+  )
+  assert.equal(bySeq.get(4).data.meta.cwd, '/home/me/project/src')
+  assert.equal(bySeq.get(5).data.meta.cwd, '/home/me/project')
+  assert.equal(bySeq.get(6).data.meta.cwd, '/home/me/project/lib')
+  assert.equal(bySeq.get(7).data.meta.cwd, '/home/me/project/bin')
+  assert.equal(bySeq.get(8).data.preset, 'workspace-write')
+  assert.equal(bySeq.get(9).data.mode, 'workspace-write')
+  assert.equal(bySeq.get(10).data.policy, 'ask')
+
+  // V-1~V-4 与未知 plugin:* 行逐字节无漂移
+  verbatimLines.forEach((original, index) => {
+    assert.equal(outLines[1 + rewriteEvents.length + index], original)
+  })
+  assert.equal(Buffer.compare(Buffer.from(outLines.join('\n')), Buffer.from(originalRawLines.join('\n'))) !== 0, true)
+})
+
+test('I-40：无需改写时返回同一 Buffer 引用且只扫描一次', () => {
+  const buffer = makeEventsSession([
+    { type: 'turn/start', seq: 1 },
+    { type: 'assistant/message', seq: 2, data: { text: 'keep' } },
+    { type: 'plugin:unknown', seq: 3, data: { cwd: 'F:\\old\\proj' } },
+  ])
+  let scans = 0
+  const result = rebindSessionBuffer(buffer, {
+    fromCwd: 'F:\\old\\proj',
+    toCwd: '/home/u/proj',
+    sourcePlatform: 'win32',
+    targetPlatform: 'linux',
+    rewriteWorkingDirs: true,
+    rewriteFileRefs: true,
+    localizeEnv: true,
+    scanFramesFn: (input) => {
+      scans += 1
+      return scanFrames(input)
+    },
+  })
+  assert.equal(scans, 1)
+  assert.equal(result.buffer, buffer)
+  assert.equal(result.headerChanged, false)
+  assert.equal(result.totalRewritten, 0)
+  assert.equal(scanFrames(buffer).length, scanFrames(result.buffer).length)
+})
+
+test('I-40：既有五个导出函数以原签名调用保持语义不变', () => {
+  const buffer = makeEventsSession(
+    [
+      { type: 'working-directory/change', seq: 1, data: { cwd: 'F:\\proj\\src' } },
+      {
+        type: 'workspace-root/change',
+        seq: 2,
+        data: { cwd: 'F:\\proj\\src', host: { id: 'ssh-prod', cwd: '/srv/app' } },
+      },
+      {
+        type: 'deliverables/presented',
+        seq: 3,
+        data: { files: [{ path: 'F:\\proj\\docs\\a.md' }] },
+      },
+      { type: 'tool/call', seq: 4, data: { meta: { cwd: 'F:\\proj' } } },
+      { type: 'permission/preset', seq: 5, data: { preset: 'auto' } },
+      { type: 'sandbox/mode', seq: 6, data: { mode: 'danger-full-access' } },
+      { type: 'approval/policy', seq: 7, data: { policy: 'never' } },
+    ],
+    { cwd: 'F:\\proj' },
+  )
+  const input = {
+    fromCwd: 'F:\\proj',
+    toCwd: '/home/u/proj',
+    sourcePlatform: 'win32',
+    targetPlatform: 'linux',
+  }
+  const headerBuf = rewriteSessionHeader(buffer, { cwd: '/home/u/proj' })
+  assert.equal(readSessionHeaderFromBuffer(headerBuf).cwd, '/home/u/proj')
+  const cwdBuf = rewriteSessionCwd(buffer, '/home/u/proj')
+  assert.equal(readSessionHeaderFromBuffer(cwdBuf).cwd, '/home/u/proj')
+
+  const dirs = rewriteSessionWorkingDirectories(buffer, input)
+  assert.equal(dirs.rewritten, 2)
+  assert.deepEqual(Object.keys(dirs).sort(), ['buffer', 'rewritten'])
+  const refs = rewriteSessionFileReferences(buffer, input)
+  assert.equal(refs.rewritten, 2)
+  assert.deepEqual(Object.keys(refs).sort(), ['buffer', 'rewritten'])
+  const agent = normalizeSessionAgentState(buffer)
+  assert.equal(agent.rewritten, 3)
+  assert.deepEqual(Object.keys(agent).sort(), ['buffer', 'rewritten'])
+  // 旧导出语义不变：rewriteSessionWorkingDirectories 仅处理 cwd 事件（strip host 沿既有行为）
+  assert.equal(Object.hasOwn(decodeEventLines(dirs.buffer).find((e) => e.type === 'workspace-root/change').data, 'host'), false)
+})
+
+test('P-09：同 OS 换目录导入时 working-directory/change 源根内外 cwd 均映射（rebind）', () => {
+  const buffer = makeEventSession({
+    cwd: 'C:\\Users\\dev\\proj',
+    events: [
+      { type: 'turn/start', seq: 0 },
+      { type: 'working-directory/change', seq: 1, data: { cwd: 'C:\\Users\\dev\\proj\\src\\lib' } },
+      { type: 'working-directory/change', seq: 2, data: { cwd: 'D:\\outside\\other' } },
+      { type: 'user/message', seq: 3, data: { text: '路径 C:\\Users\\dev\\proj\\src\\lib 只在正文' } },
+      { type: 'turn/end', seq: 4 },
+    ],
+  })
+  const result = rebindSessionBuffer(buffer, {
+    headerPatch: { cwd: 'D:\\target\\proj' },
+    fromCwd: 'C:\\Users\\dev\\proj',
+    toCwd: 'D:\\target\\proj',
+    sourcePlatform: 'win32',
+    targetPlatform: 'win32',
+    rewriteWorkingDirs: true,
+    rewriteFileRefs: true,
+    localizeEnv: true,
+  })
+  assert.equal(result.headerChanged, true)
+  assert.equal(result.cwdEventsRewritten, 2)
+  const lines = decodeLines(result.buffer)
+  assert.equal(readSessionHeaderFromBuffer(result.buffer).cwd, 'D:\\target\\proj')
+  const events = lines.slice(1).map((line) => JSON.parse(line))
+  assert.equal(events[1].data.cwd, 'D:\\target\\proj\\src\\lib')
+  assert.equal(events[2].data.cwd, 'D:\\target\\proj')
+  assert.equal(lines[4], JSON.stringify(events[3]))
+  assert.equal(events[3].data.text, '路径 C:\\Users\\dev\\proj\\src\\lib 只在正文')
+  // 源 Buffer 不可变
+  assert.equal(decodeEventLines(buffer)[1].data.cwd, 'C:\\Users\\dev\\proj\\src\\lib')
+})
+
+test('P-10：workspace-root/change 跨 OS / 同 OS 换目录剥离 host，原生同目录无改写', () => {
+  const events = [
+    {
+      type: 'workspace-root/change',
+      seq: 1,
+      data: { cwd: 'F:\\old\\project\\src', host: { id: 'ssh-prod', cwd: '/srv/app' } },
+    },
+  ]
+  const cross = makeEventSession({ cwd: 'F:\\old\\project', events })
+  const crossResult = rebindSessionBuffer(cross, {
+    headerPatch: { cwd: '/home/me/project' },
+    ...WIN_TO_POSIX,
+    rewriteWorkingDirs: true,
+    localizeEnv: true,
+  })
+  const crossEvent = decodeEventLines(crossResult.buffer)[0]
+  assert.equal(crossEvent.data.cwd, '/home/me/project/src')
+  assert.equal(Object.hasOwn(crossEvent.data, 'host'), false)
+
+  // 同 OS 换目录同样剥离 host（统一 LOCALIZE_ENV）
+  const sameOs = makeEventSession({ cwd: 'F:\\old\\project', events })
+  const sameOsResult = rebindSessionBuffer(sameOs, {
+    headerPatch: { cwd: 'D:\\target\\project' },
+    fromCwd: 'F:\\old\\project',
+    toCwd: 'D:\\target\\project',
+    sourcePlatform: 'win32',
+    targetPlatform: 'win32',
+    rewriteWorkingDirs: true,
+    localizeEnv: true,
+  })
+  const sameOsEvent = decodeEventLines(sameOsResult.buffer)[0]
+  assert.equal(sameOsEvent.data.cwd, 'D:\\target\\project\\src')
+  assert.equal(Object.hasOwn(sameOsEvent.data, 'host'), false)
+  assert.equal(sameOsResult.cwdEventsRewritten, 1)
+
+  // 原生同目录且无 host / 无 auto：零改写、零重压、返回同一引用
+  const native = makeEventSession({
+    cwd: '/home/me/project',
+    events: [{ type: 'workspace-root/change', seq: 1, data: { cwd: '/home/me/project/src' } }],
+  })
+  const nativeResult = rebindSessionBuffer(native, {
+    headerPatch: { cwd: '/home/me/project' },
+    fromCwd: '/home/me/project',
+    toCwd: '/home/me/project',
+    sourcePlatform: 'linux',
+    targetPlatform: 'linux',
+    rewriteWorkingDirs: true,
+    rewriteFileRefs: true,
+    localizeEnv: true,
+  })
+  assert.equal(nativeResult.buffer, native)
+  assert.equal(nativeResult.totalRewritten, 0)
+})
+
+test('L-2~L-4：read-only + never（无 auto 预设）不得改动 approval policy', () => {
+  const buffer = makeEventsSession([
+    { type: 'permission/preset', seq: 1, data: { preset: 'read-only' } },
+    { type: 'approval/policy', seq: 2, data: { policy: 'never' } },
+    { type: 'sandbox/mode', seq: 3, data: { mode: 'read-only' } },
+  ])
+  const result = rebindSessionBuffer(buffer, { localizeEnv: true })
+  assert.equal(result.agentStateNormalized, 0)
+  assert.equal(result.buffer, buffer)
+  assert.equal(decodeEventLines(result.buffer)[1].data.policy, 'never')
 })

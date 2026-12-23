@@ -413,3 +413,21 @@
 - `npm run check`、`git diff --check` 与全量离线测试（`unit` + `e2e` + `compat`）全部通过。
 
 **状态**：Phase 2C 验收收口完成，文档四件套（Phase 1 + Phase 2A/2B/2C）全部闭环，工作区干净（未 `git push`）。
+
+---
+
+## 198 · 2026-12-23 · 收敛会话单趟重绑定管道并统一跨客户端 LOCALIZE_ENV 归一化
+
+**背景**：Phase 3 Commit 1，销账 `G-1`（同平台导入不执行 `LOCALIZE_ENV`）与 `G-4` 下半段（CLI `repair` 遗漏 `approval/policy` 归一化）。原实现 4 次串行解压/重压会话帧，且以 `manifest.source.platform !== targetPlatform` 门控环境归一化。
+
+**变更**
+- `src/core/session-rewrite.js`：新增单趟入口 `rebindSessionBuffer(buffer, options)` —— 仅 1 次 `scanFramesFn` 扫描；支持 `headerPatch`、`fromCwd/toCwd/sourcePlatform/targetPlatform`、`rewriteWorkingDirs`（R-4/R-5）、`rewriteFileRefs`（R-6/R-7 工具事件 `meta.cwd`）、`localizeEnv`（默认开启 `stripRemoteHost` + `normalizeAutoPermissions`）、`stripRemoteHost`（L-1 删除 `workspace-root/change.data.host`，不映射远端 `host.cwd`）、`normalizeAutoPermissions`（仅在会话出现 `permission/preset: 'auto'` 时执行 L-2~L-4）、`chunkBytes` 行边界重压；未改写行原样保留字符串切片（VERBATIM 零漂移），零改写时返回同一 `Buffer` 引用；既有 5 个导出函数与 `repairSessionFileReferences` 改为薄包装，保持签名/返回结构；`repair` 固定 `stripRemoteHost: false` 保留本机 `data.host`。
+- `src/core/import-pack.js`：v4 会话导入固定 `localizeEnv: true`（删除跨平台门控），单次 `rebindSessionBuffer` 完成 header 与全部事件规则；`sessionFormat < 4` 旧格式会话保持原样直写（I-20）。
+- `src/cli/index.js`：`cmdRepair` 不再单独调用 `normalizeSessionAgentState`（已并入 `rebindSessionBuffer`）。
+- `scripts/ci/cross-pack-fixture.mjs` / `scripts/ci/run-host-boot.mjs`：夹具固定 `presetMode = 'auto'`；同平台 boot 也断言 `permission/preset === 'workspace-write'`；`allowOpenGaps: []` 并断言 `exemptedGaps.length === 0`（`audit-runtime-home.mjs --allow-open-gaps` 参数保留）。
+- 测试：`tests/unit/session-rewrite.test.mjs` 新增 `I-40`、`P-09`、`P-10` 单测；`tests/unit/import-pack.test.mjs` 修订/新增 `I-25`、`P-09`、`P-10`；`tests/e2e/cli.test.mjs` 新增 `R-03`。
+
+**验证**
+- `npm run check` 通过；全量离线测试 `394 tests / pass 371 / fail 0 / skipped 23`；CLI e2e `8 pass / 1 skip(win32)`。
+
+**状态**：Commit 1 完成，`G-1` 与 `G-4`（`R-03`、`R-03` 对应的 `approval/policy`）关闭；未 `git push`。

@@ -788,3 +788,251 @@ test('applyImport：目标存在 SQLite 会话时全新会话仍写入 JSONL', a
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+// ---- Commit 1（G-1）：I-25 / P-09 / P-10 导入级单趟重绑定 ----
+
+function makePlatformEventPack(sessionBytes, { sourcePlatform = 'win32', cwd = 'F:\\proj' } = {}) {
+  const manifest = {
+    schemaVersion: 2,
+    createdAt: '2026-11-10T15:30:00+08:00',
+    source: { platform: sourcePlatform, dshVersion: 'test', sessionFormat: 4 },
+    mode: 'sessions+workspaces',
+    sessions: [
+      {
+        id: 's1',
+        title: '示例',
+        workspaceKey: 'w1',
+        cwd,
+        messageCount: 2,
+        sizeBytes: sessionBytes.length,
+        path: 'sessions/s1/session.v4.jsonl.zstd',
+      },
+    ],
+    attachments: [],
+    workspaces: [
+      {
+        key: 'w1',
+        title: 'proj',
+        sourcePath: cwd,
+        sourcePlatform,
+        fileCount: 0,
+        sizeBytes: 0,
+        root: 'workspaces/w1/files',
+      },
+    ],
+  }
+  return createZip([
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') },
+    { name: 'sessions/s1/session.v4.jsonl.zstd', data: sessionBytes },
+  ])
+}
+
+test('I-25：同 OS 换目录与跨 OS 导入统一 LOCALIZE_ENV，非 auto 对照原样保留', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-import-'))
+  try {
+    const sessionRoot = join(dir, 'sessions')
+    await mkdir(sessionRoot, { recursive: true })
+    const autoEvents = [
+      { type: 'user/message', seq: 1, data: { text: '历史正文 F:\\proj\\src 与 auto 不得改写' } },
+      { type: 'permission/preset', seq: 2, data: { preset: 'auto' } },
+      { type: 'sandbox/mode', seq: 3, data: { mode: 'danger-full-access' } },
+      { type: 'approval/policy', seq: 4, data: { policy: 'never' } },
+      {
+        type: 'workspace-root/change',
+        seq: 5,
+        data: { cwd: 'F:\\proj\\src', host: { id: 'ssh-ci', cwd: '/srv/remote' } },
+      },
+    ]
+    const winBytes = makeEventSessionBytes({ cwd: 'F:\\proj', events: autoEvents })
+    const winSnapshot = Buffer.from(winBytes)
+    const sameOs = await importSessionsToDisk({
+      buffer: makePlatformEventPack(winBytes, { sourcePlatform: 'win32', cwd: 'F:\\proj' }),
+      sessionRoot,
+      pathMap: { byKey: { w1: 'D:\\target\\proj' } },
+      targetPlatform: 'win32',
+    })
+    const sameWritten = sameOs.written[0]
+    assert.equal(sameWritten.agentStateRewritten, 3)
+    assert.equal(sameWritten.cwdEventsRewritten, 1)
+    const sameEvents = decodeEvents(await readFile(sameWritten.path))
+    assert.equal(sameEvents[0].cwd, 'D:\\target\\proj')
+    const sameRoot = sameEvents.find((e) => e.type === 'workspace-root/change')
+    assert.equal(sameRoot.data.cwd, 'D:\\target\\proj\\src')
+    assert.equal(Object.hasOwn(sameRoot.data, 'host'), false)
+    assert.equal(sameEvents.find((e) => e.type === 'permission/preset').data.preset, 'workspace-write')
+    assert.equal(sameEvents.find((e) => e.type === 'sandbox/mode').data.mode, 'workspace-write')
+    assert.equal(sameEvents.find((e) => e.type === 'approval/policy').data.policy, 'ask')
+    assert.equal(
+      sameEvents.find((e) => e.type === 'user/message').data.text,
+      '历史正文 F:\\proj\\src 与 auto 不得改写',
+    )
+    assert.equal(Buffer.compare(winBytes, winSnapshot), 0, '源 Buffer 不变')
+
+    // 跨 OS：Win → POSIX
+    const targetRoot = join(dir, 'target')
+    await mkdir(sessionRoot, { recursive: true })
+    const cross = await importSessionsToDisk({
+      buffer: makePlatformEventPack(makeEventSessionBytes({ cwd: 'F:\\proj', events: autoEvents }), {
+        sourcePlatform: 'win32',
+        cwd: 'F:\\proj',
+      }),
+      sessionRoot,
+      pathMap: { byKey: { w1: '/home/u/proj' } },
+      targetPlatform: 'linux',
+    })
+    const crossWritten = cross.written[0]
+    assert.equal(crossWritten.agentStateRewritten, 3)
+    assert.equal(crossWritten.cwdEventsRewritten, 1)
+    const crossEvents = decodeEvents(await readFile(crossWritten.path))
+    assert.equal(crossEvents.find((e) => e.type === 'workspace-root/change').data.cwd, '/home/u/proj/src')
+    assert.equal(
+      Object.hasOwn(crossEvents.find((e) => e.type === 'workspace-root/change').data, 'host'),
+      false,
+    )
+    assert.equal(crossEvents.find((e) => e.type === 'permission/preset').data.preset, 'workspace-write')
+    assert.equal(crossEvents.find((e) => e.type === 'sandbox/mode').data.mode, 'workspace-write')
+    assert.equal(crossEvents.find((e) => e.type === 'approval/policy').data.policy, 'ask')
+
+    // 对照：read-only + never（从未出现 auto）→ 原样保留
+    const controlBytes = makeEventSessionBytes({
+      cwd: 'F:\\proj',
+      events: [
+        { type: 'permission/preset', seq: 2, data: { preset: 'read-only' } },
+        { type: 'approval/policy', seq: 3, data: { policy: 'never' } },
+        { type: 'sandbox/mode', seq: 4, data: { mode: 'read-only' } },
+      ],
+    })
+    const control = await importSessionsToDisk({
+      buffer: makePlatformEventPack(controlBytes, { sourcePlatform: 'win32', cwd: 'F:\\proj' }),
+      sessionRoot,
+      pathMap: { byKey: { w1: join(targetRoot, 'proj') } },
+      targetPlatform: 'linux',
+    })
+    const controlWritten = control.written[0]
+    assert.equal(controlWritten.agentStateRewritten, undefined)
+    const controlEvents = decodeEvents(await readFile(controlWritten.path))
+    assert.equal(controlEvents.find((e) => e.type === 'permission/preset').data.preset, 'read-only')
+    assert.equal(controlEvents.find((e) => e.type === 'approval/policy').data.policy, 'never')
+    assert.equal(controlEvents.find((e) => e.type === 'sandbox/mode').data.mode, 'read-only')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P-09：同 OS 换目录导入映射源根内外 cwd，原生同目录零改写', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-import-'))
+  try {
+    const sessionRoot = join(dir, 'sessions')
+    await mkdir(sessionRoot, { recursive: true })
+    const events = [
+      { type: 'working-directory/change', seq: 1, data: { cwd: 'F:\\proj\\src\\lib' } },
+      { type: 'working-directory/change', seq: 2, data: { cwd: 'D:\\outside\\other' } },
+      { type: 'user/message', seq: 3, data: { text: '正文保留 F:\\proj\\src\\lib' } },
+    ]
+    const bytes = makeEventSessionBytes({ cwd: 'F:\\proj', events })
+    const snapshot = Buffer.from(bytes)
+    const result = await importSessionsToDisk({
+      buffer: makePlatformEventPack(bytes, { sourcePlatform: 'win32', cwd: 'F:\\proj' }),
+      sessionRoot,
+      pathMap: { byKey: { w1: 'D:\\target\\proj' } },
+      targetPlatform: 'win32',
+    })
+    const written = result.written[0]
+    assert.equal(written.cwdEventsRewritten, 2)
+    assert.equal(existsSync(written.path), true)
+    const eventsOut = decodeEvents(await readFile(written.path))
+    assert.equal(eventsOut[0].cwd, 'D:\\target\\proj')
+    const cwdChanges = eventsOut.filter((e) => e.type === 'working-directory/change')
+    assert.deepEqual(
+      cwdChanges.map((e) => e.data.cwd),
+      ['D:\\target\\proj\\src\\lib', 'D:\\target\\proj'],
+    )
+    assert.equal(eventsOut.find((e) => e.type === 'user/message').data.text, '正文保留 F:\\proj\\src\\lib')
+    assert.equal(Buffer.compare(bytes, snapshot), 0, '源 Buffer 不变')
+
+    // 原生同目录：linux → linux，cwd 与 targetCwd 相等、无 host、无 auto → 逐字节全等零改写
+    const nativeBytes = makeEventSessionBytes({
+      cwd: '/native/proj',
+      events: [
+        { type: 'working-directory/change', seq: 1, data: { cwd: '/native/proj/src' } },
+        { type: 'user/message', seq: 2, data: { text: 'native' } },
+      ],
+    })
+    const nativeSnapshot = Buffer.from(nativeBytes)
+    const native = await importSessionsToDisk({
+      buffer: makePlatformEventPack(nativeBytes, { sourcePlatform: 'linux', cwd: '/native/proj' }),
+      sessionRoot,
+      pathMap: { byKey: { w1: '/native/proj' } },
+      targetPlatform: 'linux',
+    })
+    const nativeWritten = native.written[0]
+    assert.equal(nativeWritten.cwdEventsRewritten, undefined)
+    assert.equal(nativeWritten.fileRefsRewritten, undefined)
+    assert.equal(nativeWritten.agentStateRewritten, undefined)
+    const nativeOut = await readFile(nativeWritten.path)
+    assert.equal(Buffer.compare(nativeOut, nativeSnapshot), 0, '原生同目录事件 Buffer 逐字节全等')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P-10：workspace-root/change 跨平台与同平台换目录剥离 host，原生同目录零重压', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-import-'))
+  try {
+    const sessionRoot = join(dir, 'sessions')
+    await mkdir(sessionRoot, { recursive: true })
+    const events = [
+      {
+        type: 'workspace-root/change',
+        seq: 1,
+        data: { cwd: 'F:\\proj\\src', host: { id: 'ssh-ci-remote', cwd: '/srv/app' } },
+      },
+      { type: 'user/message', seq: 2, data: { text: '正文 workspace-root/change 不动' } },
+    ]
+    const bytes = makeEventSessionBytes({ cwd: 'F:\\proj', events })
+    // ① 跨平台 win32 → linux
+    const cross = await importSessionsToDisk({
+      buffer: makePlatformEventPack(bytes, { sourcePlatform: 'win32', cwd: 'F:\\proj' }),
+      sessionRoot,
+      pathMap: { byKey: { w1: '/home/u/proj' } },
+      targetPlatform: 'linux',
+    })
+    const crossEvents = decodeEvents(await readFile(cross.written[0].path))
+    const crossRoot = crossEvents.find((e) => e.type === 'workspace-root/change')
+    assert.equal(crossRoot.data.cwd, '/home/u/proj/src')
+    assert.equal(Object.hasOwn(crossRoot.data, 'host'), false)
+    assert.equal(cross.written[0].cwdEventsRewritten, 1)
+    assert.equal(JSON.stringify(crossEvents).includes('ssh-ci-remote'), false)
+    assert.equal(crossEvents.find((e) => e.type === 'user/message').data.text, '正文 workspace-root/change 不动')
+
+    // ② 同平台换目录 win32 → win32（不得因同平台跳过 LOCALIZE_ENV）
+    const same = await importSessionsToDisk({
+      buffer: makePlatformEventPack(bytes, { sourcePlatform: 'win32', cwd: 'F:\\proj' }),
+      sessionRoot,
+      pathMap: { byKey: { w1: 'D:\\target\\proj' } },
+      targetPlatform: 'win32',
+    })
+    const sameEvents = decodeEvents(await readFile(same.written[0].path))
+    const sameRoot = sameEvents.find((e) => e.type === 'workspace-root/change')
+    assert.equal(sameRoot.data.cwd, 'D:\\target\\proj\\src')
+    assert.equal(Object.hasOwn(sameRoot.data, 'host'), false)
+    assert.equal(same.written[0].cwdEventsRewritten, 1)
+    assert.equal(JSON.stringify(sameEvents).includes('ssh-ci-remote'), false)
+
+    // ③ 原生同目录：事件 cwd 已等于 targetCwd、无 host、无 auto → 逐字节全等
+    const nativeBytes = makeEventSessionBytes({
+      cwd: '/native/proj',
+      events: [{ type: 'workspace-root/change', seq: 1, data: { cwd: '/native/proj/src' } }],
+    })
+    const native = await importSessionsToDisk({
+      buffer: makePlatformEventPack(nativeBytes, { sourcePlatform: 'linux', cwd: '/native/proj' }),
+      sessionRoot,
+      pathMap: { byKey: { w1: '/native/proj' } },
+      targetPlatform: 'linux',
+    })
+    assert.equal(native.written[0].cwdEventsRewritten, undefined)
+    assert.equal(Buffer.compare(await readFile(native.written[0].path), nativeBytes), 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

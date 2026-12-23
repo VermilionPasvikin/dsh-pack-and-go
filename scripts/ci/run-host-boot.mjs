@@ -457,14 +457,13 @@ async function main() {
         'deliverables/presented 文件路径未改写为相对 POSIX 路径',
       )
 
-      if (expectSource && expectSource !== process.platform) {
-        const preset = records.find((r) => r.type === 'permission/preset')
-        assert.equal(
-          preset?.data?.preset,
-          'workspace-write',
-          '跨平台导入未将 auto 权限预设归一化为 workspace-write',
-        )
-      }
+      // G-1：无论跨平台还是同平台，导入都统一 LOCALIZE_ENV，auto 预设一律归一化。
+      const preset = records.find((r) => r.type === 'permission/preset')
+      assert.equal(
+        preset?.data?.preset,
+        'workspace-write',
+        '导入未将 auto 权限预设归一化为 workspace-write',
+      )
     }
     assert.ok(verifiedMainSession, '未在目标 sessions 目录找到导入的主会话文件')
 
@@ -477,7 +476,7 @@ async function main() {
       expectVerbatimCanary: true,
       samePlatform: expectSource === process.platform || expectSource === 'local',
       ignoreRel: ['artifacts', 'imported-workspaces', 're-exported.dshpack'],
-      allowOpenGaps: ['G-1', 'G-2', 'G-3', 'G-4'],
+      allowOpenGaps: [],
     })
     const runtimeAuditPath = join(logDir, 'runtime-audit.json')
     writeFileSync(runtimeAuditPath, `${JSON.stringify(runtimeAudit, null, 2)}\n`, 'utf8')
@@ -488,6 +487,11 @@ async function main() {
       `防线 ③ 检出未归类落盘文件: ${runtimeAudit.unclassifiedFiles.join(', ')}`,
     )
     assert.equal(runtimeAudit.ok, true, `runtime audit 未通过: ${JSON.stringify({ violations: runtimeAudit.violations.slice(0, 3) })}`)
+    assert.equal(
+      runtimeAudit.exemptedGaps.length,
+      0,
+      `防线 ②/③ 仍有开放差项豁免: ${JSON.stringify(runtimeAudit.exemptedGaps)}`,
+    )
     console.log(
       `[host-boot] runtime-audit OK: residueCount=${runtimeAudit.residueCount} violations=${runtimeAudit.violations.length} exemptedGaps=${runtimeAudit.exemptedGaps.length} unclassifiedFiles=${runtimeAudit.unclassifiedFiles.length} files=${runtimeAudit.footprint.counts.total}`,
     )

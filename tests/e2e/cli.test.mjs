@@ -484,3 +484,102 @@ test('CLI import 对 SQLite 托管会话默认跳过不写孤儿文件，--overw
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('R-03：CLI repair --dry-run 零写入；真实 repair 归一化 auto 三件套并保留 data.host', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cli-'))
+  try {
+    const home = await makeHome(dir)
+    const cwd = join(home, 'zmediakit-repair')
+    await mkdir(cwd, { recursive: true })
+    const sessionDir = join(home, 'sessions', '--proj--', 'session-r03')
+    await mkdir(sessionDir, { recursive: true })
+    const header = {
+      type: 'session',
+      version: 4,
+      id: 'session-r03',
+      createdAt: 1700000000000,
+      isSeeded: false,
+      delegationDepth: 0,
+      cwd,
+    }
+    const host = { id: 'ssh-prod', cwd: '/srv/app' }
+    const events = [
+      {
+        type: 'working-directory/change',
+        seq: 1,
+        data: { cwd: '/old/machine/project/src' },
+      },
+      {
+        type: 'workspace-root/change',
+        seq: 2,
+        data: { cwd: '/old/machine/project/src', host: { ...host } },
+      },
+      { type: 'tool/call', seq: 3, data: { meta: { cwd: '/old/machine/project' } } },
+      { type: 'permission/preset', seq: 4, data: { preset: 'auto' } },
+      { type: 'sandbox/mode', seq: 5, data: { mode: 'danger-full-access' } },
+      { type: 'approval/policy', seq: 6, data: { policy: 'never' } },
+      { type: 'user/message', seq: 7, data: { text: '历史正文 /old/machine/project/src 不得改写' } },
+      { type: 'plugin:unknown/ext', seq: 8, data: { host } },
+    ]
+    const eventText = `${events.map((event) => JSON.stringify(event)).join('\n')}\n`
+    const original = Buffer.concat([
+      zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(header)}\n`)),
+      zlib.zstdCompressSync(Buffer.from(eventText, 'utf8')),
+    ])
+    const file = join(sessionDir, 'session.v4.jsonl.zstd')
+    await writeFile(file, original)
+
+    // ① dry-run：退出码 0、零文件写入、零备份、stdout 列出待修复项
+    const dry = runCli(['repair', '--home', home, '--session', 'session-r03', '--dry-run'])
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.match(dry.stdout, /\[dry-run\] session-r03: 将改写 6 处/)
+    assert.equal(Buffer.compare(await readFile(file), original), 0, 'dry-run 不得写文件')
+    let files = await readdir(sessionDir)
+    assert.equal(files.filter((name) => name.includes('.bak-')).length, 0, 'dry-run 不得生成 .bak-*')
+
+    // ② 真实 repair
+    const real = runCli(['repair', '--home', home, '--session', 'session-r03'])
+    assert.equal(real.status, 0, real.stderr)
+    assert.match(real.stdout, /修复 session-r03: 改写 6 处/)
+    files = await readdir(sessionDir)
+    assert.ok(files.some((name) => /\.bak-[^/\\]+$/.test(name)), '应生成至少一个 .bak-<stamp> 备份')
+
+    const repaired = await readFile(file)
+    const framesBefore = scanFrames(original)
+    const framesAfter = scanFrames(repaired)
+    assert.equal(framesAfter.length, framesBefore.length, '修复后事件帧数不变')
+    const decode = (buffer) =>
+      Buffer.concat(
+        scanFrames(buffer).map((frame) =>
+          zlib.zstdDecompressSync(buffer.subarray(frame.start, frame.end)),
+        ),
+      )
+        .toString('utf8')
+        .split('\n')
+        .filter((line) => line.length > 0)
+    const linesBefore = decode(original)
+    const linesAfter = decode(repaired)
+    assert.equal(linesAfter.length, linesBefore.length, '修复后事件行数不变')
+
+    const parsed = linesAfter.map((line) => JSON.parse(line))
+    const rootEvent = parsed.find((event) => event.type === 'workspace-root/change')
+    assert.equal(rootEvent.data.cwd, cwd)
+    assert.deepEqual(rootEvent.data.host, host, '本机原地修复必须保留非空 data.host')
+    assert.equal(
+      parsed.find((event) => event.type === 'working-directory/change').data.cwd,
+      cwd,
+    )
+    assert.equal(parsed.find((event) => event.type === 'tool/call').data.meta.cwd, cwd)
+    assert.equal(parsed.find((event) => event.type === 'permission/preset').data.preset, 'workspace-write')
+    assert.equal(parsed.find((event) => event.type === 'sandbox/mode').data.mode, 'workspace-write')
+    assert.equal(parsed.find((event) => event.type === 'approval/policy').data.policy, 'ask')
+
+    // 历史正文与未知事件逐字节不变
+    assert.equal(linesAfter[7], linesBefore[7])
+    assert.equal(linesAfter[8], linesBefore[8])
+    const pluginEvent = parsed.find((event) => event.type === 'plugin:unknown/ext')
+    assert.deepEqual(pluginEvent.data.host, host)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -127,7 +127,8 @@ async function main() {
   const simulatedPlatform = values['simulate-source-platform']
   const effectivePlatform = simulatedPlatform ?? process.platform
   const label = values.label ?? effectivePlatform
-  const presetMode = values['same-platform'] === true ? 'workspace-write' : 'auto'
+  // G-1 已销账：夹具恒用 auto，由导入侧统一归一化为 workspace-write。
+  const presetMode = 'auto'
   mkdirSync(outDir, { recursive: true })
 
   const sandbox = mkdtempSync(join(tmpdir(), 'dsh-pack-and-go-e2e-pack-'))
