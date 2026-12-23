@@ -431,3 +431,25 @@
 - `npm run check` 通过；全量离线测试 `394 tests / pass 371 / fail 0 / skipped 23`；CLI e2e `8 pass / 1 skip(win32)`。
 
 **状态**：Commit 1 完成，`G-1` 与 `G-4`（`R-03`、`R-03` 对应的 `approval/policy`）关闭；未 `git push`。
+
+---
+
+## 199 · 2026-12-23 · 实现 3×3 跨平台文件权限矩阵、Shebang 推断与只读解锁恢复
+
+**背景**：Phase 3 Commit 2，销账 `G-6`（`win32/未知源 → POSIX` 误透传 `0777`、Shebang 推断缺失、只读文件与收紧祖先目录覆盖失败、`chmod` 失败计数不完整）。
+
+**变更**
+- `src/core/workspaces.js`：
+  - 新增并导出纯内存 O(1) 判定 `hasValidShebang(buffer)`（前两字节严格 `#!`、前 128 字节首行边界、首行拒绝 NUL、`#!` 后可跳过空格/Tab、必须紧跟 `/` 且其后至少 1 个非空白字节；前导空格 / UTF-8 BOM 均不命中）。
+  - `restoreWorkspaceFiles(input)` 支持 `fsOps?.chmod` 注入；`modes` 扩展为 `{ applied, failed, dirsApplied, dirsFailed, inferredExec, ignoredOnWin32, strippedSpecialBits }`；源平台分类 `isPosixSource = linux || darwin`。
+  - 写前解锁：POSIX 目标已存在收紧祖先目录（含 `targetRoot`）缺 owner `rwx` 时临时补 `0o700` 并记录 `origMode`，写后恢复；已存在只读文件在 `copyFile` 备份之后、写入之前解锁（POSIX `chmodOp(target, 0o600)`；Win32 `chmod(target, 0o666)` 清只读属性，不触发 POSIX 权限调用）。
+  - 3×3 权限矩阵：`POSIX→POSIX` 按 `fileMode & 0o777` 恢复且不做 Shebang 推断，特权位剥离并记 `stripped-special-bits`；`win32/未知源→POSIX` 带 exec 位强制 `0o755`（杜绝 `0777`）、无 exec 但 `hasValidShebang` → `0o755` + `inferredExec` + `inferred-shebang-exec`、普通文件不 `chmodOp`（曾解锁只读则恢复 `0o666 & ~umask`）；任意源→`win32` 不调用 `chmodOp`、不推断、`strippedSpecialBits === 0`，按规则聚合 `ignoredOnWin32` 并只输出单行汇总告警 `Windows 目标忽略 N 项 POSIX 权限（已记录）`。
+  - 第二阶段目录恢复仅 POSIX 目标执行，按绝对路径去重并深→浅恢复：POSIX 源按包内目录 `mode & 0o777`（特权位计入剥离）；`win32/未知源` 完全忽略包内合成目录 mode，仅恢复写前解锁过的既有目录 `origMode`。
+  - 文件 / 目录 `chmodOp` 失败分别累计 `failed` / `dirsFailed` 并推入含相对路径的告警，不中止导入。
+- `src/host/commands.js` / `src/cli/index.js`：`importPack` 与 `cmdImport` 结果摘要透传 `files.warnings`（含 Win32 单行汇总提示）。
+- `tests/unit/workspaces.test.mjs`：修订/新增 `P-05b`、`P-05c`、`P-11`、`P-12`、`P-13`、`P-14`、`P-15`、`P-16` 与 `hasValidShebang` 边界断言；POSIX 专属用例显式 `{ skip: process.platform === 'win32' }`。
+
+**验证**
+- `npm run check` 通过；`tests/unit/workspaces.test.mjs` 33 tests（15 pass / 18 skip，均为 win32 平台跳过）、`tests/unit/commands.test.mjs` 与 `tests/e2e/cli.test.mjs` 合跑 `53 pass / 0 fail / 20 skipped`。POSIX-only 断言未在本机真实 Linux/Darwin 上运行（本机无 WSL/Docker），由 CI 双平台复核。
+
+**状态**：Commit 2 完成，`G-6` 关闭；未 `git push`。

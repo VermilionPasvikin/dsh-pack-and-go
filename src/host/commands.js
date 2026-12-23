@@ -1309,6 +1309,8 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
       typeof manifest.source.sessionFormat === 'number' && manifest.source.sessionFormat < 4
         ? '（旧格式包，打开时由 DSH 自动迁移）'
         : ''
+    // 透传工作区文件权限恢复阶段的告警（含 Windows 目标的单行汇总提示）。
+    const fileWarnings = Array.isArray(files.warnings) ? files.warnings : []
     const overwrittenFiles = Array.isArray(files.overwritten) ? files.overwritten.length : 0
     const modeNotes = [
       overwrittenFiles > 0 ? `覆盖 ${overwrittenFiles} 个` : '',
@@ -1347,7 +1349,7 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
         emptyWorkspaceCount > 0 ? `（其中 ${emptyWorkspaceCount} 个暂无对话）` : ''
       }，归组 ${attached} 个对话${
         ungroupedCount > 0 ? `（其中 ${ungroupedCount} 个未归组）` : ''
-      }。${
+      }。${fileWarnings.length > 0 ? `\n${fileWarnings.join('\n')}` : ''}${
         mappings.length > 0 ? `工作区映射：\n${mappings.join('\n')}\n` : ''
       }${
         migratedLines.length > 0

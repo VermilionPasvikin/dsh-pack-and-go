@@ -395,6 +395,10 @@ async function cmdImport(options) {
     }、${attachments.restored} 个附件；workspace.json ${
       updated ? '已更新' : '未更新（不存在或不兼容）'
     }。重启 DSH 后可见。${
+      Array.isArray(files.warnings) && files.warnings.length > 0
+        ? `\n${files.warnings.join('\n')}`
+        : ''
+    }${
       migrated.length > 0
         ? `\n迁移覆盖：\n${migrated.map((item) => `${item.migrateFrom} → ${item.cwd}`).join('\n')}`
         : ''

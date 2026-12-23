@@ -24,6 +24,10 @@ const MAX_SEGMENT_BYTES = 255
 const MAX_WIN32_PATH_LENGTH = 240
 /** 大小写不敏感的文件系统平台（ADR-0020 §2）。 */
 const CASE_INSENSITIVE_PLATFORMS = new Set(['win32', 'darwin'])
+/** Shebang 判定窗口（至多读取前 128 字节，纯内存 O(1)）。 */
+const SHEBANG_WINDOW = 128
+/** 视为空白的字节（空格 / 制表符 / 回车 / 垂直制表 / 换页）。 */
+const SHEBANG_WHITESPACE = new Set([0x20, 0x09, 0x0d, 0x0b, 0x0c])
 
 /**
  * @param {string} message
@@ -32,6 +36,43 @@ const CASE_INSENSITIVE_PLATFORMS = new Set(['win32', 'darwin'])
  */
 function workspaceError(message, details = {}) {
   return new MoverError(ERROR_CODES.PACK_INVALID, message, details)
+}
+
+/**
+ * 纯内存 O(1) 判定一段脚本内容是否带可识别的 Shebang（DESIGN §7.2）。
+ *
+ * 规则：
+ * - 前两个字节必须精确为 `#!`（0x23 0x21）——前导空白或 UTF-8 BOM 均不命中；
+ * - 首行（至多前 128 字节，取首个 `\n` 与窗口边界先到者）内不得含 NUL（0x00）；
+ * - `#!` 后可跳过空格/制表符，随后必须是 `/`（0x2f），且 `/` 之后至少还有 1 个非空白字节。
+ *
+ * @param {Uint8Array} buffer
+ * @returns {boolean}
+ */
+export function hasValidShebang(buffer) {
+  if (!(buffer instanceof Uint8Array) || buffer.length < 4) return false
+  if (buffer[0] !== 0x23 || buffer[1] !== 0x21) return false
+  const windowEnd = Math.min(buffer.length, SHEBANG_WINDOW)
+  let lineEnd = windowEnd
+  for (let index = 0; index < windowEnd; index += 1) {
+    if (buffer[index] === 0x0a) {
+      lineEnd = index
+      break
+    }
+  }
+  for (let index = 0; index < lineEnd; index += 1) {
+    if (buffer[index] === 0x00) return false
+  }
+  let index = 2
+  while (index < lineEnd && (buffer[index] === 0x20 || buffer[index] === 0x09)) index += 1
+  if (index >= lineEnd || buffer[index] !== 0x2f) return false
+  index += 1
+  let end = lineEnd
+  while (end > index && buffer[end - 1] === 0x0d) end -= 1
+  for (let cursor = index; cursor < end; cursor += 1) {
+    if (!SHEBANG_WHITESPACE.has(buffer[cursor])) return true
+  }
+  return false
 }
 
 /**
@@ -140,20 +181,31 @@ function createNameRegistry(platform) {
  *   sourcePlatform?: 'win32'|'darwin'|'linux',
  *   backupRoot?: string,
  *   backupStamp?: string,
- *   now?: Date
+ *   now?: Date,
+ *   fsOps?: { chmod?: (path: string, mode: number) => Promise<unknown> }
  * }} input
  * @returns {Promise<{
  *   written: Array<{ key: string, path: string }>,
  *   overwritten: Array<{ key: string, path: string }>,
  *   backups: Array<{ key: string, path: string, backupPath: string }>,
  *   dirs: Array<{ key: string, path: string }>,
- *   conversions: Array<{ key: string, from: string, to: string, kind: string }>,
- *   modes: { applied: number, failed: number },
+ *   conversions: Array<{ key: string, from: string, to: string, kind: string, mode?: string }>,
+ *   modes: {
+ *     applied: number,
+ *     failed: number,
+ *     dirsApplied: number,
+ *     dirsFailed: number,
+ *     inferredExec: number,
+ *     ignoredOnWin32: number,
+ *     strippedSpecialBits: number
+ *   },
  *   warnings: string[]
  * }>}
  */
 export async function restoreWorkspaceFiles(input) {
   const { entries, pathMap, targetPlatform, sourcePlatform } = input
+  // 允许测试注入定向失败/监视；生产默认使用真实 fs chmod。
+  const chmodOp = input.fsOps?.chmod ?? chmod
   const onProgress = typeof input.onProgress === 'function' ? input.onProgress : undefined
   const signal = input.signal
   const taskId =
@@ -204,8 +256,74 @@ export async function restoreWorkspaceFiles(input) {
   const dirs = []
   const dirModes = []
   const conversions = []
-  const modes = { applied: 0, failed: 0, dirsApplied: 0, dirsFailed: 0 }
+  const modes = {
+    applied: 0,
+    failed: 0,
+    dirsApplied: 0,
+    dirsFailed: 0,
+    inferredExec: 0,
+    ignoredOnWin32: 0,
+    strippedSpecialBits: 0,
+  }
   const warnings = []
+  // 源平台分类（DESIGN §7.3）：仅 linux/darwin 视为 POSIX 源；win32 与未知源同属
+  // 「win32 / 未知源」一列（mode 不是 POSIX 权限事实）。
+  const isPosixSource = sourcePlatform === 'linux' || sourcePlatform === 'darwin'
+  const isPosixTarget = targetPlatform !== 'win32'
+  /** 写前解锁过的已存在目录：绝对路径 → { key, relative, origMode }（P-15）。 */
+  const unlockedExistingDirs = new Map()
+
+  /**
+   * POSIX 目标写前解锁：自 targetRoot（含）向下到 dirRelative（含）的已存在目录，
+   * 缺 owner rwx 时临时补 0o700 并记下原低 9 位，供第二阶段深→浅恢复（P-15）。
+   * win32 目标不做任何 POSIX chmod。
+   * @param {string} targetRoot
+   * @param {string} key
+   * @param {string} dirRelative 相对 targetRoot 的 POSIX 风格目录路径（'' 表示根）
+   */
+  async function unlockExistingDirs(targetRoot, key, dirRelative) {
+    if (!isPosixTarget) return
+    const segments = dirRelative.length === 0 ? [] : dirRelative.split('/')
+    let relative = ''
+    for (let index = -1; index < segments.length; index += 1) {
+      if (index >= 0) relative = relative.length === 0 ? segments[index] : `${relative}/${segments[index]}`
+      const dirPath = relative.length === 0 ? targetRoot : join(targetRoot, relative)
+      if (unlockedExistingDirs.has(dirPath)) continue
+      let dirStat
+      try {
+        dirStat = await stat(dirPath)
+      } catch {
+        continue
+      }
+      if (!dirStat.isDirectory()) continue
+      if ((dirStat.mode & 0o700) === 0o700) continue
+      const origMode = dirStat.mode & 0o777
+      unlockedExistingDirs.set(dirPath, {
+        key,
+        relative: relative.length === 0 ? '.' : relative,
+        origMode,
+      })
+      await chmodOp(dirPath, origMode | 0o700)
+    }
+  }
+
+  /**
+   * 统计 win32 目标上被忽略的 POSIX 权限条目（聚合计数，不逐文件告警）。
+   * @param {number} mode
+   * @param {boolean} isDir
+   */
+  function countIgnoredOnWin32(mode, isDir) {
+    if (targetPlatform !== 'win32' || sourcePlatform === 'win32') return
+    const lowMode = mode & 0o777
+    const hasSpecial = (mode & 0o7000) !== 0
+    // 目录的默认 mode（0755/0775）本就带 x 位，不能拿 exec 位当「非默认」；
+    // 文件才以 (mode & 0o111) !== 0 判定带 exec 位（P-05b）。
+    const nonDefault = isDir
+      ? lowMode !== 0o755 && lowMode !== 0o775
+      : lowMode !== 0o644 && lowMode !== 0o666
+    const hasExec = !isDir && (mode & 0o111) !== 0
+    if (hasExec || hasSpecial || nonDefault) modes.ignoredOnWin32 += 1
+  }
 
   for (const [key, files] of byWorkspace) {
     const targetRoot = pathMap.byKey[key]
@@ -227,8 +345,10 @@ export async function restoreWorkspaceFiles(input) {
       }
 
       if (file.isDir) {
+        if (typeof file.mode === 'number') countIgnoredOnWin32(file.mode, true)
         if (relative.length === 0) continue
         const target = join(targetRoot, relative)
+        await unlockExistingDirs(targetRoot, key, relative)
         await mkdir(target, { recursive: true })
         dirs.push({ key, path: target })
         // ADR-0016 B2：目录权限两阶段恢复——先以可写创建，写完全部文件后再统一 chmod。
@@ -250,10 +370,16 @@ export async function restoreWorkspaceFiles(input) {
         warnings.push(`路径过长已跳过：${relative}`)
         continue
       }
+      // P-15：写入/创建子目录前先解锁已存在的收紧祖先目录（含 targetRoot）。
+      const parentRelative = relative.includes('/')
+        ? relative.slice(0, relative.lastIndexOf('/'))
+        : ''
+      await unlockExistingDirs(targetRoot, key, parentRelative)
       await mkdir(dirname(target), { recursive: true })
       let existed = false
+      let existingStat
       try {
-        await stat(target)
+        existingStat = await stat(target)
         existed = true
       } catch {
         // 目标不存在
@@ -265,24 +391,91 @@ export async function restoreWorkspaceFiles(input) {
         await copyFile(target, backupPath)
         backups.push({ key, path: target, backupPath })
       }
+      // P-14：备份完成后、写入前解锁已有只读文件。POSIX 临时 0o600（写后按矩阵恢复最终
+      // mode）；win32 目标用 chmod 0o666 清 FILE_ATTRIBUTE_READONLY（不还原只读）。
+      let readOnlyUnlockedPosix = false
+      if (existed && (existingStat.mode & 0o200) === 0) {
+        if (targetPlatform === 'win32') {
+          await chmod(target, 0o666)
+        } else {
+          await chmodOp(target, 0o600)
+          readOnlyUnlockedPosix = true
+        }
+      }
       await writeFile(target, file.data)
-      // 权限恢复（SPEC FR-9 / ADR-0016 B1）：
-      // POSIX 源 + POSIX 目标 → 按包内 mode 恢复，自动剥离 setuid/setgid/sticky（只取低 9 位）；
-      // win32 源包（mode 是 libuv 由 READONLY 合成的 `0666`/`0444`，不是权限事实）与未知来源
-      // → 只恢复 exec 位；
-      // Windows 目标 → 一律忽略（ADR-0003）。
+      // 权限矩阵（SPEC FR-9 / ADR-0016 B1 / ADR-0026 / DESIGN §7.3）：
+      // POSIX 源 + POSIX 目标 → 按包内 mode & 0o777 恢复，自动剥离 setuid/setgid/sticky，
+      //   绝不按 Shebang 推断（源 0644 的脚本保持 0644）；
+      // win32/未知源 + POSIX 目标 → 带 exec 位强制 0o755；无 exec 位但 `#!` 合法 → 0o755
+      //   并计 inferredExec；普通文件不 chmod（保持目标默认 0o666 & ~umask）；
+      // Windows 目标 → 一律忽略 chmod，仅聚合计数 ignoredOnWin32 并输出一行汇总。
       const fileMode = typeof file.mode === 'number' ? file.mode : undefined
-      const fullRestore = targetPlatform !== 'win32' && sourcePlatform !== 'win32'
-      const shouldRestore =
-        targetPlatform !== 'win32' &&
-        fileMode !== undefined &&
-        (fullRestore ? (fileMode & 0o777) !== 0 : (fileMode & 0o111) !== 0)
-      if (shouldRestore) {
+      if (targetPlatform === 'win32') {
+        if (fileMode !== undefined) countIgnoredOnWin32(fileMode, false)
+      } else if (isPosixSource) {
+        if (fileMode !== undefined && (fileMode & 0o7777) !== 0) {
+          const targetMode = fileMode & 0o777
+          try {
+            await chmodOp(target, targetMode)
+            modes.applied += 1
+            if ((fileMode & 0o7000) !== 0) {
+              modes.strippedSpecialBits += 1
+              conversions.push({
+                key,
+                from: file.relative,
+                to: relative,
+                mode: targetMode.toString(8).padStart(4, '0'),
+                kind: 'stripped-special-bits',
+              })
+            }
+          } catch {
+            // 权限恢复失败不阻断导入，但要让调用方看到（ADR-0016 B1 约束 6）。
+            modes.failed += 1
+            warnings.push(`权限位恢复失败：${relative}`)
+          }
+        }
+      } else if (fileMode !== undefined && (fileMode & 0o111) !== 0) {
+        // 源携带 exec 位：强制归一化 0o755（绝不透传 libuv 合成的 0o777）。
         try {
-          await chmod(target, fileMode & 0o777)
+          await chmodOp(target, 0o755)
+          modes.applied += 1
+          if ((fileMode & 0o7000) !== 0) {
+            modes.strippedSpecialBits += 1
+            conversions.push({
+              key,
+              from: file.relative,
+              to: relative,
+              mode: '0755',
+              kind: 'stripped-special-bits',
+            })
+          }
+        } catch {
+          modes.failed += 1
+          warnings.push(`权限位恢复失败：${relative}`)
+        }
+      } else if (hasValidShebang(file.data)) {
+        // 源无 exec 位但首行是合法 Shebang 文本脚本：推断可执行并追溯。
+        try {
+          await chmodOp(target, 0o755)
+          modes.applied += 1
+          modes.inferredExec += 1
+          conversions.push({
+            key,
+            from: file.relative,
+            to: relative,
+            mode: '0755',
+            kind: 'inferred-shebang-exec',
+          })
+        } catch {
+          modes.failed += 1
+          warnings.push(`权限位恢复失败：${relative}`)
+        }
+      } else if (readOnlyUnlockedPosix) {
+        // 普通文件写前被临时解锁过（原只读），写后回到新文件的默认 mode（P-14）。
+        try {
+          await chmodOp(target, 0o666 & ~process.umask())
           modes.applied += 1
         } catch {
-          // 权限恢复失败不阻断导入，但要让调用方看到（ADR-0016 B1 约束 6）。
           modes.failed += 1
           warnings.push(`权限位恢复失败：${relative}`)
         }
@@ -294,23 +487,47 @@ export async function restoreWorkspaceFiles(input) {
     }
   }
 
-  // 第二阶段：全量文件写完后统一恢复目录权限（ADR-0016 B2）。
-  // - 仅 POSIX 源 + POSIX 目标；win32 源包的目录 mode 是 libuv 合成值（无 x 位）→ 跳过；
-  // - 只取低 9 位，剥离 setuid/setgid/sticky；
-  // - 先深后浅：先 chmod 深层目录，避免父目录被收紧后无法进入。
-  const fullRestore = targetPlatform !== 'win32' && sourcePlatform !== 'win32'
-  if (fullRestore) {
-    dirModes.sort((a, b) => b.path.length - a.path.length)
-    for (const dir of dirModes) {
-      if (typeof dir.mode !== 'number') continue
+  // 第二阶段：全量文件写完后统一恢复目录权限（ADR-0016 B2 / DESIGN §7.3）。
+  // - 仅 POSIX 目标；按绝对路径去重后先深后浅恢复（避免父目录被收紧后无法进入）；
+  // - POSIX 源：包内目录条目 mode & 0o777 优先（剥离 setuid/setgid/sticky），
+  //   包内无目录条目但写前解锁过的已存在目录 → 恢复其原 st.mode & 0o777；
+  // - win32/未知源：包内目录 mode 是 libuv 合成值（不是权限事实）→ 绝不用它 chmod；
+  //   只恢复写前解锁过的已存在目录的 origMode；新建目录不做任何 chmod。
+  if (isPosixTarget) {
+    /** @type {Map<string, { relative: string, targetMode: number, sourceMode?: number }>} */
+    const restores = new Map()
+    if (isPosixSource) {
+      for (const dir of dirModes) {
+        if (typeof dir.mode !== 'number') continue
+        restores.set(dir.path, {
+          relative: dir.relative,
+          targetMode: dir.mode & 0o777,
+          sourceMode: dir.mode,
+        })
+      }
+    }
+    for (const [dirPath, info] of unlockedExistingDirs) {
+      if (restores.has(dirPath)) continue
+      restores.set(dirPath, { relative: info.relative, targetMode: info.origMode })
+    }
+    const ordered = [...restores.entries()].sort((a, b) => b[0].length - a[0].length)
+    for (const [dirPath, info] of ordered) {
+      if (info.sourceMode !== undefined && (info.sourceMode & 0o7000) !== 0) {
+        modes.strippedSpecialBits += 1
+      }
       try {
-        await chmod(dir.path, dir.mode & 0o777)
+        await chmodOp(dirPath, info.targetMode)
         modes.dirsApplied += 1
       } catch {
         modes.dirsFailed += 1
-        warnings.push(`目录权限恢复失败：${dir.relative}`)
+        warnings.push(`目录权限恢复失败：${info.relative}`)
       }
     }
+  }
+
+  // P-05b：win32 目标忽略的 POSIX 权限只输出一行汇总，不逐文件刷屏。
+  if (targetPlatform === 'win32' && modes.ignoredOnWin32 > 0) {
+    warnings.push(`Windows 目标忽略 ${modes.ignoredOnWin32} 项 POSIX 权限（已记录）`)
   }
 
   emitProgress({
