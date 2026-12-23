@@ -57,6 +57,14 @@ const USAGE = `dsh-pack-and-go <命令> [选项]
   --sessions <ids>   export 只导出指定会话（逗号分隔）
   --workspace <目录> export 只导出工作区（可重复）
   --strict           export 时任一工作区无法读取即中止
+  --include-files    export 时连同对话关联工作区的项目文件一起打包（别名 --files）
+  --no-attachments   export 时不收集对话附件（默认导出附件）
+  --attachments      export 时显式开启对话附件导出（默认已开启）
+  --no-fork          export 时不自动连带子代理 / 分支等谱系会话
+  --full             export 扫描工作区时包含默认排除项（如 node_modules、.git）
+  --exclude <目录>   export 扫描工作区时跳过指定相对目录（逗号分隔）
+  --no-compress      export 时以不压缩（store）方式写入包
+  --no-preflight     export 时关闭导出前预检
   --no-machine-name  export 时不写入来源机器名（manifest.source.machineName）
   --session <id>     repair 只修复指定会话（可选）
   --dry-run          repair 只报告不写入

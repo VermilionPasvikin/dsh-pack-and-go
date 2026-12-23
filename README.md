@@ -116,6 +116,16 @@ dsh-pack-and-go import --home /path/to/.dsh --pack /tmp/pack.dshpack \
 dsh-pack-and-go repair --home /path/to/.dsh [--session <id>] [--dry-run]
 ```
 
+> CLI 导出参数已与 Web UI 对齐：
+> - `--include-files`（别名 `--files`）：把所选对话关联工作区的项目代码文件一并打包（默认只导出工作区归组元数据，不打包项目文件）；
+> - `--no-attachments` / `--attachments`：关闭 / 显式开启对话附件导出（**默认开启**，全事件闭包收集）；
+> - `--no-fork`：不自动连带子代理 / 分支等谱系会话（默认连带导出，`origin === 'rewind'` 的旧父不自动拉取）；
+> - `--full`：扫描工作区时包含默认排除项（如 `node_modules`、`.git` 等）；`--exclude <dir1,dir2>` 可自定义跳过的相对目录；
+> - `--no-compress`：以无压缩（store）方式写入包；`--no-preflight`：关闭导出前的大小写冲突 / 符号链接等预检；
+> - `--no-machine-name`：不写入 `manifest.source.machineName`。
+>
+> 导入始终对 v4 会话执行统一的本地化重绑定（`LOCALIZE_ENV`）：剥离远端 `workspace-root/change.data.host`、把曾在 `auto` 预设下写入的 `workspace-write` / `ask` 三件套归一，并重写工作目录、工作区根与工具事件中的 `cwd`；旧格式（`sessionFormat < 4`）会话原样直写不改造。
+
 > 命令入口在聊天框也可用：`/mover export ...`、`/mover import ...`（命令名保留 `mover`）。
 
 ---

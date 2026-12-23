@@ -150,7 +150,7 @@ window.__ModuleLoader__.load({
     function toggleGroupSelection(selected, sessions, nonExportableIds) {
       const next = new Set(selected)
       const exportable = sessions.filter((session) =>
-        isExportableSession(session.sessionId, nonExportableIds),
+        !session.archived && isExportableSession(session.sessionId, nonExportableIds),
       )
       const allSelected =
         exportable.length > 0 && exportable.every((session) => next.has(session.sessionId))
@@ -174,11 +174,15 @@ window.__ModuleLoader__.load({
         selected: (n) => `已选 ${n} 个对话`,
         selectedStats: (workspaces, sessions) =>
           `已选 ${workspaces} 个工作区 · ${sessions} 个对话`,
+        summaryWithFiles: (workspaces, sessions, sizeText) =>
+          `已选 ${workspaces} 个工作区 · ${sessions} 个对话 · ${sizeText}（默认含对话附件）`,
+        summaryWithoutFiles: (workspaces, sessions) =>
+          `已选 ${sessions} 个对话（保留 ${workspaces} 个工作区归组，不含项目代码文件）`,
+        summaryUngrouped: (sessions) => `已选 ${sessions} 个未分组对话（默认含对话附件）`,
         fileEstimate: (size) => `含项目文件约 ${size}`,
         fileEstimateLoading: '正在估算项目文件…',
-                showArchived: '显示已归档',
+        showArchived: '显示已归档',
         ungrouped: '未分组',
-        archivedNotice: '已归档会话暂不参与导出（可在 DSH 侧边栏取消归档后再试）。',
         copyPath: '复制路径',
         advanced: '高级选项',
         fullMode: '全量打包（不排除任何目录）',
@@ -192,7 +196,11 @@ window.__ModuleLoader__.load({
         previewTargetsTitle: '目标位置（预览与导入一致）',
         previewTargetAction: (action) =>
           ({ create: '新建', reuse: '复用', rename: '改名' })[action] ?? action,
-        confirmOverwritePrompt: '目标已存在数据：再次点击「开始导入」确认覆盖（旧文件会自动备份）。',
+        previewUngrouped: (path, count) =>
+          `未归入工作区 → ${path}（${count} 个对话，不创建侧栏工作区）`,
+        confirmOverwritePrompt: '目标已存在数据，覆盖前需要再次确认（旧文件会自动备份）。',
+        confirmOverwrite: '确认覆盖',
+        cancel: '取消',
         previewCounts: (sessions, workspaces, attachments) =>
           `对话 ${sessions} · 工作区 ${workspaces} · 附件 ${attachments}`,
         previewConflicts: (n) => `与当前数据冲突 ${n} 项（导入时按所选策略处理）`,
@@ -217,8 +225,8 @@ window.__ModuleLoader__.load({
         savePlaceholder: '保存位置：输入完整路径，或点「选择目录」',
         pickDirectory: '选择目录',
         startExport: '开始打包',
-        exportModeSessions: '对话 + 工作区',
-        exportModeWorkspaces: '仅工作区',
+        exportModeSessions: '按对话与工作区选择（默认）',
+        exportModeWorkspaces: '仅空工作区或项目文件',
         exportNeedsWorkspace: '请至少选择一个工作区。',
         workspacesOnlyHint: '导出工作区的文件与目录结构（空文件夹保留骨架），不导出任何对话。',
         noWorkspaces: '没有可用的工作区。',
@@ -240,6 +248,7 @@ window.__ModuleLoader__.load({
         importDone: '导入完成',
         includeFiles: '将工作区一并导出',
         includeFilesHint: '默认只打包对话；勾选后会把所选对话所属工作区的文件一并打包。',
+        includeFilesUnlinked: '所选对话未关联项目文件夹',
         noSelectionHint: '至少选择一个对话，或勾选一个工作区。',
         pickPack: '选择文件',
         pickPackEmpty: '该目录下没有 .dshpack 文件。',
@@ -268,11 +277,16 @@ window.__ModuleLoader__.load({
         selected: (n) => `${n} selected`,
         selectedStats: (workspaces, sessions) =>
           `${workspaces} workspaces · ${sessions} conversations`,
-        fileEstimate: (size) => `~${size} with files`,
+        summaryWithFiles: (workspaces, sessions, sizeText) =>
+          `${workspaces} workspaces · ${sessions} conversations · ${sizeText} (conversation attachments included by default)`,
+        summaryWithoutFiles: (workspaces, sessions) =>
+          `${sessions} conversations selected (keeping ${workspaces} workspace groupings, no project code files)`,
+        summaryUngrouped: (sessions) =>
+          `${sessions} ungrouped conversations selected (conversation attachments included by default)`,
+        fileEstimate: (size) => `~${size} with project files`,
         fileEstimateLoading: 'Estimating project files…',
-                showArchived: 'Show archived',
+        showArchived: 'Show archived',
         ungrouped: 'Ungrouped',
-        archivedNotice: 'Archived conversations are not exportable yet; unarchive them in DSH first.',
         copyPath: 'Copy path',
         advanced: 'Advanced options',
         fullMode: 'Full packing (exclude nothing)',
@@ -286,8 +300,12 @@ window.__ModuleLoader__.load({
         previewTargetsTitle: 'Targets (preview matches import)',
         previewTargetAction: (action) =>
           ({ create: 'create', reuse: 'reuse', rename: 'rename' })[action] ?? action,
+        previewUngrouped: (path, count) =>
+          `Not grouped into a workspace → ${path} (${count} conversations; no sidebar workspace is created)`,
         confirmOverwritePrompt:
-          'Target already has data: click "Start import" again to confirm overwrite (old files are backed up).',
+          'Target already has data: confirm the overwrite below (old files are backed up).',
+        confirmOverwrite: 'Confirm overwrite',
+        cancel: 'Cancel',
         previewCounts: (sessions, workspaces, attachments) =>
           `${sessions} conversations · ${workspaces} workspaces · ${attachments} attachments`,
         previewConflicts: (n) => `${n} conflicts with current data (handled by the selected policy)`,
@@ -313,8 +331,8 @@ window.__ModuleLoader__.load({
         savePlaceholder: 'Save to: type a full path, or choose a folder',
         pickDirectory: 'Choose folder',
         startExport: 'Start export',
-        exportModeSessions: 'Conversations + workspaces',
-        exportModeWorkspaces: 'Workspaces only',
+        exportModeSessions: 'Choose conversations and workspaces (default)',
+        exportModeWorkspaces: 'Empty workspaces or project files only',
         exportNeedsWorkspace: 'Select at least one workspace.',
         workspacesOnlyHint: 'Export workspace files and folder structure (empty folders keep their skeleton); no conversations.',
         noWorkspaces: 'No workspaces available.',
@@ -336,6 +354,7 @@ window.__ModuleLoader__.load({
         importDone: 'Import finished',
         includeFiles: 'Include workspace files',
         includeFilesHint: 'By default only conversations are packed; enable to include files of the workspaces above.',
+        includeFilesUnlinked: 'Selected conversations are not linked to a project folder',
         noSelectionHint: 'Select at least one conversation, or a workspace.',
         pickPack: 'Choose package',
         pickPackEmpty: 'No .dshpack files in that folder.',
@@ -414,6 +433,25 @@ window.__ModuleLoader__.load({
         index += 1
       }
       return `${value >= 10 || index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`
+    }
+
+    // E-26：底部摘要栏三态文案的纯函数（不暴露内部字段名，零技术术语）。
+    function formatSelectionSummary({
+      texts,
+      workspaces,
+      sessions,
+      includeFiles,
+      fileBytesLoading,
+      bytesText,
+    }) {
+      if (workspaces > 0 && includeFiles) {
+        const sizeText = fileBytesLoading
+          ? texts.fileEstimateLoading
+          : texts.fileEstimate(bytesText)
+        return texts.summaryWithFiles(workspaces, sessions, sizeText)
+      }
+      if (workspaces > 0) return texts.summaryWithoutFiles(workspaces, sessions)
+      return texts.summaryUngrouped(sessions)
     }
 
     function displayWorkspaceTitle(title, localeId) {
@@ -582,8 +620,10 @@ window.__ModuleLoader__.load({
       const [localeId, setLocaleId] = useState(currentLocaleId)
       const [tab, setTab] = useState('export')
       const [status, setStatus] = useState('loading')
-      const [groups, setGroups] = useState([])
       const [rawItems, setRawItems] = useState([])
+      const [listItems, setListItems] = useState([])
+      const [titlesMap, setTitlesMap] = useState(() => new Map())
+      const [archivedIds, setArchivedIds] = useState(() => new Set())
       const [selected, setSelected] = useState(() => new Set())
       const [nonExportableIds, setNonExportableIds] = useState(() => new Set())
       const [exportMode, setExportMode] = useState('sessions')
@@ -592,6 +632,7 @@ window.__ModuleLoader__.load({
       const [importPackPath, setImportPackPath] = useState('')
       const [importTarget, setImportTarget] = useState('')
       const [includeFiles, setIncludeFiles] = useState(false)
+      const [userTouchedIncludeFiles, setUserTouchedIncludeFiles] = useState(false)
       const [packOptions, setPackOptions] = useState([])
       const [busy, setBusy] = useState(false)
       const [task, setTask] = useState(null)
@@ -607,7 +648,7 @@ window.__ModuleLoader__.load({
       const [lastExport, setLastExport] = useState(null)
       const [fullMode, setFullMode] = useState(false)
       const [extraExclude, setExtraExclude] = useState('')
-      const [includeAttachments, setIncludeAttachments] = useState(false)
+      const [includeAttachments, setIncludeAttachments] = useState(true)
       const [exportName, setExportName] = useState('')
       const [preview, setPreview] = useState(null)
       const [importConflictMode, setImportConflictMode] = useState('skip')
@@ -615,6 +656,8 @@ window.__ModuleLoader__.load({
       const [needsRestartHint, setNeedsRestartHint] = useState(false)
       const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 })
       const dragRef = useRef(null)
+      const previewSeqRef = useRef(0)
+      const previewTimerRef = useRef(null)
 
       const t = TEXTS[localeId] ?? TEXTS.zh
       const uiService = getService('uiWorkspace')
@@ -719,10 +762,10 @@ window.__ModuleLoader__.load({
             }
 
             setRawItems(items)
+            setArchivedIds(archivedIds)
+            setListItems(listItems)
+            setTitlesMap(titles)
             setNonExportableIds(nonExportable)
-            setGroups(
-              groupFromWorkspaces(items, listItems, titles, localeId, t, archivedIds, showArchived),
-            )
             setStatus('ready')
           } catch (loadError) {
             if (cancelled) return
@@ -737,6 +780,21 @@ window.__ModuleLoader__.load({
           controller.abort()
         }
       }, [reloadTick])
+
+      // E-27：显示/隐藏归档会话只重新派生分组，不重刷远端，避免丢失已经勾选的会话。
+      const groups = useMemo(
+        () =>
+          groupFromWorkspaces(
+            rawItems,
+            listItems,
+            titlesMap,
+            localeId,
+            t,
+            archivedIds,
+            showArchived,
+          ),
+        [rawItems, listItems, titlesMap, t, archivedIds, showArchived],
+      )
 
       async function loadTitlesFromCommand(remote, sessionId) {
         try {
@@ -795,6 +853,19 @@ window.__ModuleLoader__.load({
           ),
         [groups, selected],
       )
+      // E-25 / E-26：只有「已登记工作区」计入 M；未分组虚拟组（cwd undefined）不计入。
+      const selectedWorkspaceGroups = useMemo(
+        () =>
+          groups.filter(
+            (group) =>
+              typeof group.cwd === 'string' &&
+              group.cwd.length > 0 &&
+              group.sessions.some((session) => selected.has(session.sessionId)),
+          ),
+        [groups, selected],
+      )
+      const selectedWorkspaceCount = selectedWorkspaceGroups.length
+      const effectiveIncludeFiles = selectedWorkspaceCount > 0 && includeFiles
       const sessionBytes = useMemo(
         () =>
           allSessions
@@ -802,35 +873,34 @@ window.__ModuleLoader__.load({
             .reduce((sum, session) => sum + (sizeById.get(session.sessionId) ?? 0), 0),
         [allSessions, selected, sizeById],
       )
-      const fileBytes = includeFiles
-        ? selectedGroups.reduce(
+      const fileBytes = effectiveIncludeFiles
+        ? selectedWorkspaceGroups.reduce(
             (sum, group) => sum + (workspaceBytes.get(group.cwd) ?? 0),
             0,
           )
         : 0
       const visibleGroups = groups
 
-      const statsText = `${t.selectedStats(selectedGroups.length, selected.size)}${
-        includeFiles
-          ? ` · ${fileBytesLoading ? t.fileEstimateLoading : t.fileEstimate(formatBytes(sessionBytes + fileBytes))}`
-          : ''
-      }`
+      const statsText = formatSelectionSummary({
+        texts: t,
+        workspaces: selectedWorkspaceCount,
+        sessions: selected.size,
+        includeFiles: effectiveIncludeFiles,
+        fileBytesLoading,
+        bytesText: formatBytes(sessionBytes + fileBytes),
+      })
 
       useEffect(() => {
         // P2-10：关闭项目文件时清空估算，避免残留旧值。
-        if (!includeFiles) {
+        if (!effectiveIncludeFiles || selectedWorkspaceGroups.length === 0) {
           setWorkspaceBytes(new Map())
           setFileBytesLoading(false)
           return undefined
         }
         const remote = getRemote()
-        if (!remote || !agentId) return
         const paths = [
           ...new Set(
-            groups
-              .filter((group) =>
-                group.sessions.some((session) => selected.has(session.sessionId)),
-              )
+            selectedWorkspaceGroups
               .map((group) => group.cwd)
               .filter((path) => typeof path === 'string' && path.length > 0),
           ),
@@ -840,12 +910,21 @@ window.__ModuleLoader__.load({
         const timer = setTimeout(async () => {
           setFileBytesLoading(true)
           try {
-            const line = `/mover size ${paths.map((path) => `"${path}"`).join(' ')}`
-            const response = await remote.commands.execute(agentId, line, [])
-            if (!response || response.ok !== true) return
-            const execution = response.value
-            const commandResult = execution && (execution.result ?? execution)
-            if (!commandResult || commandResult.kind !== 'success') return
+            // E-25：优先走 exact Fetch 的 size action，仅 unsupported 时回退命令通道。
+            const execResult = await runAction('size', { dirs: paths })
+            let commandResult = null
+            if (!execResult.unsupported) {
+              if (execResult.result?.kind !== 'success') return
+              commandResult = execResult.result
+            } else {
+              if (!remote || !agentId || typeof remote.commands?.execute !== 'function') return
+              const line = `/mover size ${paths.map((path) => `"${path}"`).join(' ')}`
+              const response = await remote.commands.execute(agentId, line, [])
+              if (!response || response.ok !== true) return
+              const execution = response.value
+              commandResult = execution && (execution.result ?? execution)
+              if (!commandResult || commandResult.kind !== 'success') return
+            }
             const data = JSON.parse(commandResult.text)
             setWorkspaceBytes(
               new Map((data.items ?? []).map((item) => [item.path, item.bytes ?? 0])),
@@ -861,18 +940,41 @@ window.__ModuleLoader__.load({
           cancelled = true
           clearTimeout(timer)
         }
-      }, [selected, includeFiles, groups, agentId, fullMode, extraExclude])
+      }, [
+        selected,
+        effectiveIncludeFiles,
+        selectedWorkspaceGroups,
+        agentId,
+        fullMode,
+        extraExclude,
+      ])
 
       function toggleSession(sessionId) {
-        setSelected((previous) =>
-          toggleSessionSelection(previous, sessionId, nonExportableIds),
-        )
+        setSelected((previous) => {
+          const next = toggleSessionSelection(previous, sessionId, nonExportableIds)
+          autoEnableIncludeFiles(next)
+          return next
+        })
       }
 
       function toggleGroup(group) {
-        setSelected((previous) =>
-          toggleGroupSelection(previous, group.sessions, nonExportableIds),
-        )
+        setSelected((previous) => {
+          const next = toggleGroupSelection(previous, group.sessions, nonExportableIds)
+          autoEnableIncludeFiles(next)
+          return next
+        })
+      }
+
+      // E-25：选区首次关联到已登记工作区时自动勾上 includeFiles；用户手动操作后不再自动改动。
+      function autoEnableIncludeFiles(nextSelected) {
+        if (userTouchedIncludeFiles || includeFiles) return
+        const nextM = groups.filter(
+          (group) =>
+            typeof group.cwd === 'string' &&
+            group.cwd.length > 0 &&
+            group.sessions.some((session) => nextSelected.has(session.sessionId)),
+        ).length
+        if (nextM > 0) setIncludeFiles(true)
       }
 
       /**
@@ -1185,7 +1287,7 @@ window.__ModuleLoader__.load({
             const flags = []
             if (includeFiles) flags.push('--files')
             if (fullMode) flags.push('--full')
-            if (includeAttachments) flags.push('--attachments')
+            if (!includeAttachments) flags.push('--no-attachments')
             const excludeArg = excluded.length > 0 ? ` --exclude "${excluded.join(',')}"` : ''
             const nameArg = exportName.trim().length > 0 ? ` --name "${exportName.trim()}"` : ''
             const flagText = flags.length > 0 ? ` ${flags.join(' ')}` : ''
@@ -1260,56 +1362,97 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function previewPack() {
-        if (importPackPath.trim().length === 0) {
-          setError(t.importNeedsPack)
-          return
-        }
+      /**
+       * I-37：只读预览请求。每次请求带递增序号；只有最新序号的响应才能落地，
+       * 过期响应（包括错误）直接丢弃，不修改预览也不修改错误提示。
+       */
+      async function requestPreview(pack, target) {
+        const seq = ++previewSeqRef.current
         try {
           let text = null
           const execResult = await runAction('inspect', {
-            pack: importPackPath.trim(),
-            ...(importTarget.trim().length > 0 ? { target: importTarget.trim() } : {}),
+            pack,
+            ...(target ? { target } : {}),
           })
+          if (seq !== previewSeqRef.current) return null
           if (!execResult.unsupported) {
             if (execResult.result?.kind === 'success') {
               text = execResult.result.text
             } else {
               setError(execResult.result?.text ?? t.commandFailed)
-              return
+              return null
             }
           } else {
             if (!agentId) {
               setError(t.noContext)
-              return
+              return null
             }
             const remote = getRemote()
             if (!remote || !remote.commands || typeof remote.commands.execute !== 'function') {
               setError(t.commandFailed)
-              return
+              return null
             }
             const response = await remote.commands.execute(
               agentId,
-              `/mover inspect "${importPackPath.trim()}"`,
+              `/mover inspect "${pack}"`,
               [],
             )
+            if (seq !== previewSeqRef.current) return null
             if (!response || response.ok !== true) {
               setError(t.commandFailed)
-              return
+              return null
             }
             const execution = response.value
             const commandResult = execution && (execution.result ?? execution)
             if (!commandResult || commandResult.kind !== 'success') {
               setError(t.commandFailed)
-              return
+              return null
             }
             text = commandResult.text
           }
-          setPreview(JSON.parse(text))
+          if (seq !== previewSeqRef.current) return null
+          const parsed = JSON.parse(text)
+          setPreview({ ...parsed, _packPath: pack, _targetInput: target })
           setOverwriteConfirmed(false)
+          return parsed
         } catch (previewError) {
+          if (seq !== previewSeqRef.current) return null
           setError(previewError instanceof Error ? previewError.message : String(previewError))
+          return null
         }
+      }
+
+      function clearPendingPreviewTimer() {
+        if (previewTimerRef.current !== null) {
+          clearTimeout(previewTimerRef.current)
+          previewTimerRef.current = null
+        }
+      }
+
+      // I-37：包路径或目标目录变化后 250 ms 自动触发只读预览；手动预览会取消挂起定时器。
+      useEffect(() => {
+        setOverwriteConfirmed(false)
+        clearPendingPreviewTimer()
+        const pack = importPackPath.trim()
+        if (pack.length === 0) return undefined
+        const target = importTarget.trim()
+        previewTimerRef.current = setTimeout(() => {
+          previewTimerRef.current = null
+          requestPreview(pack, target)
+        }, 250)
+        return () => {
+          clearPendingPreviewTimer()
+        }
+      }, [importPackPath, importTarget])
+
+      async function previewPack() {
+        clearPendingPreviewTimer()
+        const pack = importPackPath.trim()
+        if (pack.length === 0) {
+          setError(t.importNeedsPack)
+          return
+        }
+        await requestPreview(pack, importTarget.trim())
       }
 
       async function pickImportDirectory() {
@@ -1327,24 +1470,41 @@ window.__ModuleLoader__.load({
           setError(t.importNeedsPack)
           return
         }
+        const pack = importPackPath.trim()
         const target = importTarget.trim()
         if (target.length === 0) {
           setError(t.importNeedsTarget)
           return
         }
-        const hasOverwriteConflicts =
-          importConflictMode === 'overwrite' &&
-          (preview?.conflictDetails?.sessions?.length ?? 0) > 0
-        if (hasOverwriteConflicts && !overwriteConfirmed) {
-          setOverwriteConfirmed(true)
-          setMessage(t.confirmOverwritePrompt)
-          return
+        let activePreview = preview
+        if (importConflictMode === 'overwrite') {
+          // I-38：覆盖模式绝不信任过期/空预览；必须基于与当前 (pack,target) 匹配的新鲜预览决策。
+          const isFresh =
+            preview !== null && preview._packPath === pack && preview._targetInput === target
+          if (!isFresh) {
+            clearPendingPreviewTimer()
+            const fresh = await requestPreview(pack, target)
+            if (!fresh) return
+            activePreview = fresh
+          }
+          const conflictCount =
+            (activePreview?.conflicts?.sessions ??
+              activePreview?.conflictDetails?.sessions?.length ??
+              0) +
+            (activePreview?.conflicts?.workspaces ??
+              activePreview?.conflictDetails?.workspaces?.length ??
+              0)
+          if (conflictCount > 0 && !overwriteConfirmed) {
+            setOverwriteConfirmed(true)
+            setMessage(t.confirmOverwritePrompt)
+            return
+          }
         }
         if (overwriteConfirmed) setOverwriteConfirmed(false)
         const message = await runMoverAction(
           'import',
           {
-            pack: importPackPath.trim(),
+            pack,
             target,
             options: {
               sessionPolicy: importConflictMode === 'overwrite' ? 'overwrite' : 'skip',
@@ -1352,7 +1512,7 @@ window.__ModuleLoader__.load({
           },
           () => {
             const overwriteArg = importConflictMode === 'overwrite' ? ' --overwrite' : ''
-            return `/mover import "${importPackPath.trim()}" "${target}"${overwriteArg}`
+            return `/mover import "${pack}" "${target}"${overwriteArg}`
           },
         )
         if (message && message.ok) setNeedsRestartHint(true)
@@ -1679,9 +1839,12 @@ window.__ModuleLoader__.load({
                 },
                 h('input', {
                   type: 'checkbox',
-                  checked: includeFiles,
-                  disabled: busy,
-                  onChange: (event) => setIncludeFiles(event.target.checked),
+                  checked: effectiveIncludeFiles,
+                  disabled: busy || selectedWorkspaceCount === 0,
+                  onChange: (event) => {
+                    setUserTouchedIncludeFiles(true)
+                    setIncludeFiles(event.target.checked)
+                  },
                 }),
                 h('span', null, t.includeFiles),
               ),
@@ -1692,7 +1855,7 @@ window.__ModuleLoader__.load({
                 {
                   style: { fontSize: 11, color: THEME.textMuted, marginTop: 2, marginBottom: 8 },
                 },
-                t.includeFilesHint,
+                selectedWorkspaceCount === 0 ? t.includeFilesUnlinked : t.includeFilesHint,
               ),
           isWorkspacesOnly
             ? null
@@ -1985,8 +2148,18 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           { key: item.workspaceKey, style: { marginTop: 2 } },
-                          `${item.title} → ${item.path}（${t.previewTargetAction(item.action)}）`,
+                          `${item.sidebarTitle ?? item.title} → ${item.path}（${t.previewTargetAction(item.action)}）`,
                         ),
+                      ),
+                    )
+                  : null,
+                preview.ungroupedTarget && preview.ungroupedTarget.count > 0
+                  ? h(
+                      'div',
+                      { style: { color: THEME.textMuted, marginTop: 2 } },
+                      t.previewUngrouped(
+                        preview.ungroupedTarget.path,
+                        preview.ungroupedTarget.count,
                       ),
                     )
                   : null,
@@ -2113,6 +2286,56 @@ window.__ModuleLoader__.load({
               busy ? h('span', null, h(Spinner), t.importing) : t.startImport,
             ),
           ),
+          overwriteConfirmed
+            ? h(
+                'div',
+                {
+                  style: {
+                    marginTop: 8,
+                    padding: '8px 10px',
+                    border: `1px solid ${THEME.error}`,
+                    borderRadius: 8,
+                    fontSize: 12,
+                    color: THEME.text,
+                  },
+                },
+                h(
+                  'div',
+                  { style: { marginBottom: 6 } },
+                  t.confirmOverwritePrompt,
+                ),
+                h(
+                  'div',
+                  { style: { display: 'flex', gap: 8 } },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => {
+                        setOverwriteConfirmed(false)
+                        startImport()
+                      },
+                      disabled: busy,
+                      style: primaryButtonStyle(busy),
+                    },
+                    t.confirmOverwrite,
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => {
+                        setOverwriteConfirmed(false)
+                        setMessage(null)
+                      },
+                      disabled: busy,
+                      style: buttonStyle(busy),
+                    },
+                    t.cancel,
+                  ),
+                ),
+              )
+            : null,
           needsRestartHint
             ? h(
                 'div',
@@ -2173,18 +2396,10 @@ window.__ModuleLoader__.load({
               checked: showArchived,
               onChange: (event) => {
                 setShowArchived(event.target.checked)
-                setReloadTick((tick) => tick + 1)
               },
             }),
             h('span', null, t.showArchived),
           ),
-          showArchived
-            ? h(
-                'div',
-                { style: { padding: '0 12px 8px', fontSize: 10, color: THEME.textMuted } },
-                t.archivedNotice,
-              )
-            : null,
           DEBUG_UI
             ? h(
                 'div',
@@ -2197,7 +2412,7 @@ window.__ModuleLoader__.load({
 
       function renderGroup(group) {
         const exportable = group.sessions.filter(
-          (session) => !nonExportableIds.has(session.sessionId),
+          (session) => !session.archived && !nonExportableIds.has(session.sessionId),
         )
         const allSelected =
           exportable.length > 0 &&
@@ -2304,6 +2519,7 @@ window.__ModuleLoader__.load({
         sessionId: item.sessionId,
         title: titles.get(item.sessionId) ?? texts.sessionFallback(shortSessionId(item.sessionId)),
         updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
+        archived: Boolean(archivedIds && archivedIds.has(item.sessionId)),
       })
       if (useList) {
         const assigned = new Set()
@@ -2347,6 +2563,7 @@ window.__ModuleLoader__.load({
             sessionId,
             title: titles.get(sessionId) ?? texts.sessionFallback(shortSessionId(sessionId)),
             updatedAt: 0,
+            archived: Boolean(archivedIds && archivedIds.has(sessionId)),
           }))
         groups.push({
           cwd: workspace.path,
@@ -2466,6 +2683,8 @@ window.__ModuleLoader__.load({
         isExportableSession,
         toggleSessionSelection,
         toggleGroupSelection,
+        formatSelectionSummary,
+        TEXTS,
       },
     }
   },

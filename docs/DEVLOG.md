@@ -494,3 +494,23 @@
 - 全量离线测试 `416 tests / 393 pass / 0 fail / 23 skipped`。
 
 **状态**：Commit 4 完成，`G-3` 导出侧与 `G-4` 上半段关闭；未 `git push`。
+
+## 202 · 2026-12-23 · 完成客户端三态联动、自动预览与防绕过确认并全量销账 G-1~G-6
+
+**背景**：Phase 3 Commit 5，销账 `G-5` 的 Web UI 交互层（导出模式文案与 `includeFiles` 三态联动、附件默认开启、归档会话单选与工作区行级全选隔离、导入 250 ms 防抖只读预览与竞态丢弃、`overwrite` 二次确认防绕过、预览并列侧栏标题/物理目录与未分组独立行），并同步 `SPEC.md §8` / `TEST-CASES.md` / `README.md` / `INDEX.md` 收口。
+
+**变更**
+- `src/client/client.js`：`TEXTS.zh/en` 顶部双入口文案改为「按对话与工作区选择（默认）」/「仅空工作区或项目文件」；`includeAttachments` 默认 `true`，命令回退在关闭时拼 `--no-attachments`；新增 `userTouchedIncludeFiles`，`M = selectedWorkspaceGroups.length`（未分组虚拟组 `cwd === undefined` 不计入），`M === 0` 时文件复选框禁用且不请求 `size`，`M > 0` 且用户未手动改过时自动开启 `includeFiles`，手动改过后不再自动改写；`size` 估算 250–300 ms 防抖且优先 `runAction('size')`、仅 `unsupported` 时回退命令通道；底部摘要栏三态零术语文案及 `_test.formatSelectionSummary` 纯函数；`groupFromWorkspaces` 为会话附加 `archived` 标记，`toggleGroupSelection`/`renderGroup` 全选只纳入未归档可导出会话，归档会话可单选，切换「显示已归档」直接本地重派生分组不丢失选区；`requestPreview` 以 `previewSeqRef` 序号丢弃过期响应（含过期错误）；`importPackPath`/`importTarget` 变化后 250 ms 防抖自动预览并清除挂起定时器；`startImport` 在 `overwrite` 模式下若预览缺失或 `_packPath`/`_targetInput` 不匹配会先强制 `requestPreview`，冲突数 > 0 且未确认时只置 `overwriteConfirmed` 并提示，显式「确认覆盖」/「取消」按钮，取消不调用 `task.start('import')`；预览行渲染 `${sidebarTitle ?? title} → ${path}（动作）` 与未分组独立行「未归入工作区 → …（N 个对话，不创建侧栏工作区）」。
+- `tests/e2e/client-render.test.mjs`：新增约 50 行有状态 Fake React + 虚拟定时器驱动器（`makeVirtualTimers` / `makeStatefulReact` / `openMoverDialog`，可控 `inspect` Promise、`size`、`task.start`/`task.poll` 与命令通道回退），新增并通过 `E-25`、`E-26`、`E-27`、`I-37`（慢响应 A 晚于快响应 B 被丢弃、过期错误同样丢弃、手动预览清理定时器）、`I-38`（`preview === null` 先补预览、改目标后重检、冲突 > 0 取消 0 次导入 / 确认 1 次、冲突 === 0 直接导入）、`I-39`（侧栏标题 `Proj（导入 1）` 与物理目录 `<target>/Proj (1)` 同屏、未分组独立一行且互斥计数）。
+- `docs/SPEC.md`：仅更新 `§8` Gap Matrix——`G-1 ~ G-6` 全部标注已销账（实现模块、DEVLOG 198–202 与验收用例编号）；`§1.2.2–§1.2.4` 与提交前 `12c8148` 逐字节一致。
+- `docs/TEST-CASES.md`：31 条原 `⏳ 待修订` / `🆕 待新增` 用例行全部更新为 `✅ 已就绪 — <真实测试文件路径>`（`P-08` 保持唯一 `👁️ 人工基线`），同步更新导言、`§5.4` 派工总表状态与 `§6` 实测总数（101 条 = 100 已就绪 + 1 人工基线）。
+- `README.md`：CLI 用法小节补充 `--include-files` / `--files` / `--no-attachments` / `--attachments` / `--no-fork` / `--exclude` / `--no-compress` / `--no-preflight` / `--no-machine-name` 等参数说明；版本徽章与 `npm（已发布 0.4.0）`、`spec-v2.1` 徽章未改。
+- `docs/INDEX.md`：当前状态更新为 Phase 3 完成（`G-1 ~ G-6` 全部销账，HEAD 至 DEVLOG 202），下一步改为待用户 `git push` 触发云端 `0.3.0-rc.4` 双平台 `host-boot` 复验与 `P-08` 人工视觉基线目视确认，最近变更指针指向 DEVLOG 202。
+- `docs/DEVLOG.md`：追加本条（198–202 共 5 条递增）。
+
+**验证**
+- `npm run check` 通过（90 个 JS/MJS 语法通过，0.4.0 / SPEC v2.1 / DSH 0.3.0-rc.4，文档链接有效）。
+- 全量离线测试 `422 tests / 399 pass / 0 fail / 23 skipped`（`client-render.test.mjs` 15/15 通过，含新增 6 条）。
+- 其余最终验证（SPEC §1.2 SHA-256、联网上游兼容测试、`npm pack --dry-run`、真实 `0.3.0-rc.4` 宿主挂载零豁免 `runtime-audit.json`、`TEST-CASES.md` 机审、禁区 diff 与工作树干净）见交付报告。
+
+**状态**：Phase 3 Commit 5 完成，`G-1 ~ G-6` 全部由代码重构与自动化测试销账关闭；未 `git push`。
