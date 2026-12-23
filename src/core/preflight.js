@@ -5,11 +5,11 @@
  * 平台单测；preflightWorkspace 负责遍历真实目录并汇总为可序列化报告。
  */
 
-import { lstat, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat } from 'node:fs/promises'
 
 import { PLATFORMS } from './manifest.js'
 import { ERROR_CODES, MoverError } from './errors.js'
+import { scanWorkspace } from './scan.js'
 
 /** Windows 保留设备名（不区分大小写，含扩展名时同样保留）。 */
 export const WINDOWS_RESERVED_NAMES = Object.freeze([
@@ -151,28 +151,39 @@ export function detectCaseCollisions(entries) {
 }
 
 /**
- * 遍历工作区并生成预检报告（不读取文件内容）。
- * @param {string} root 工作区目录
+ * 基于扫描得到的条目在内存中生成预检报告（E-09：不重复触碰磁盘）。
+ *
+ * 只消费 `scanResult.entries`（scanWorkspace 的返回值），因此被扫描排除的目录、
+ * 跳过的符号链接不会出现在预检报告中。报告结构与 preflightWorkspace 完全一致。
+ *
+ * @param {{
+ *   root?: string,
+ *   entries: Array<{
+ *     relPath: string,
+ *     name: string,
+ *     isDir?: boolean,
+ *     isSymlink?: boolean,
+ *     mode?: number,
+ *     size?: number
+ *   }>
+ * }} scanResult
  * @param {'win32'|'darwin'|'linux'} targetPlatform
- * @returns {Promise<object>} 可 JSON 序列化的报告
+ * @returns {object} 可 JSON 序列化的报告
  */
-export async function preflightWorkspace(root, targetPlatform) {
+export function preflightFromScanEntries(scanResult, targetPlatform) {
   if (!PLATFORMS.includes(targetPlatform)) {
     throw preflightError(`不支持的目标平台: ${String(targetPlatform)}`, { platform: targetPlatform })
   }
-
-  let rootStat
-  try {
-    rootStat = await lstat(root)
-  } catch (error) {
-    throw preflightError(`无法读取工作区: ${root}`, {
-      root,
-      cause: error instanceof Error ? error.message : String(error),
+  if (
+    scanResult === null ||
+    typeof scanResult !== 'object' ||
+    !Array.isArray(scanResult.entries)
+  ) {
+    throw preflightError('预检需要包含 entries 列表的扫描结果', {
+      scanResult: scanResult === null ? null : typeof scanResult,
     })
   }
-  if (!rootStat.isDirectory()) {
-    throw preflightError(`工作区不是目录: ${root}`, { root })
-  }
+  const root = typeof scanResult.root === 'string' ? scanResult.root : ''
 
   const items = []
   const caseEntries = []
@@ -180,50 +191,33 @@ export async function preflightWorkspace(root, targetPlatform) {
   let scannedDirs = 0
   let totalBytes = 0
 
-  /** @param {string} dir @param {string} relDir */
-  async function walk(dir, relDir) {
-    let children
-    try {
-      children = await readdir(dir, { withFileTypes: true })
-    } catch (error) {
-      throw preflightError(`无法读取目录: ${dir}`, {
-        dir,
-        cause: error instanceof Error ? error.message : String(error),
-      })
-    }
-
-    for (const child of children) {
-      const abs = join(dir, child.name)
-      const rel = relDir ? `${relDir}/${child.name}` : child.name
-      const info = await lstat(abs)
-      const isSymlink = info.isSymbolicLink()
-      const isDirectory = !isSymlink && info.isDirectory()
-
-      caseEntries.push({ dir: relDir, name: child.name })
-      items.push({
-        name: child.name,
-        relPath: rel,
-        isSymlink,
-        isDirectory,
-        mode: info.mode,
-        size: info.size,
-      })
-
-      if (isDirectory) {
-        scannedDirs += 1
-        await walk(abs, rel)
-      } else {
-        scannedFiles += 1
-        totalBytes += info.size
-      }
+  for (const entry of scanResult.entries) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (typeof entry.relPath !== 'string' || typeof entry.name !== 'string') continue
+    const isSymlink = entry.isSymlink === true
+    const isDirectory = entry.isDir === true
+    const slash = entry.relPath.lastIndexOf('/')
+    caseEntries.push({
+      dir: slash === -1 ? '' : entry.relPath.slice(0, slash),
+      name: entry.name,
+    })
+    items.push({
+      name: entry.name,
+      relPath: entry.relPath,
+      isSymlink,
+      isDirectory,
+      mode: entry.mode,
+      size: entry.size,
+    })
+    if (isDirectory) {
+      scannedDirs += 1
+    } else {
+      scannedFiles += 1
+      totalBytes += typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : 0
     }
   }
 
-  await walk(root, '')
-
-  const risks = items.flatMap((item) =>
-    classifyEntry(item, { targetPlatform, rootPath: root }),
-  )
+  const risks = items.flatMap((item) => classifyEntry(item, { targetPlatform, rootPath: root }))
 
   const collisions = targetPlatform === 'linux' ? [] : detectCaseCollisions(caseEntries)
   for (const collision of collisions) {
@@ -267,4 +261,51 @@ export async function preflightWorkspace(root, targetPlatform) {
     risks,
     summary,
   }
+}
+
+/**
+ * 遍历工作区并生成预检报告（不读取文件内容）。
+ * @param {string} root 工作区目录
+ * @param {'win32'|'darwin'|'linux'} targetPlatform
+ * @returns {Promise<object>} 可 JSON 序列化的报告
+ */
+export async function preflightWorkspace(root, targetPlatform) {
+  if (!PLATFORMS.includes(targetPlatform)) {
+    throw preflightError(`不支持的目标平台: ${String(targetPlatform)}`, { platform: targetPlatform })
+  }
+
+  let rootStat
+  try {
+    rootStat = await lstat(root)
+  } catch (error) {
+    throw preflightError(`无法读取工作区: ${root}`, {
+      root,
+      cause: error instanceof Error ? error.message : String(error),
+    })
+  }
+  if (!rootStat.isDirectory()) {
+    throw preflightError(`工作区不是目录: ${root}`, { root })
+  }
+
+  let scanResult
+  try {
+    // full: 保持磁盘预检对完整工作区的覆盖（不套用打包时默认排除的目录）
+    scanResult = await scanWorkspace(root, { full: true })
+  } catch (error) {
+    const dir =
+      error instanceof MoverError && error.details && typeof error.details.dir === 'string'
+        ? error.details.dir
+        : null
+    if (dir) {
+      throw preflightError(`无法读取目录: ${dir}`, {
+        dir,
+        cause: error instanceof Error ? error.message : String(error),
+      })
+    }
+    throw preflightError(`无法读取工作区: ${root}`, {
+      root,
+      cause: error instanceof Error ? error.message : String(error),
+    })
+  }
+  return preflightFromScanEntries(scanResult, targetPlatform)
 }

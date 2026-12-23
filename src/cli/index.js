@@ -19,13 +19,13 @@ import { parseArgs } from 'node:util'
 import zlib from 'node:zlib'
 
 import {
-  buildManifest,
+  collectExportClosure,
   buildPackToFile,
   applyImport,
   extractAttachmentRefs,
   listZip,
   parseManifest,
-  planExport,
+  readWorkspaceStorage,
   readSessionHeaderFromBuffer,
   repairSessionFileReferences,
   readZipEntry,
@@ -39,6 +39,7 @@ import {
   applyOrganizationStateToStorage,
 } from '../core/index.js'
 import { scanExistingSessionIds } from '../host/commands.js'
+import { fallbackTitle, readTitleFromFile } from '../host/catalog.js'
 
 const USAGE = `dsh-pack-and-go <命令> [选项]
 
@@ -124,12 +125,23 @@ async function listSessions(home) {
       try {
         const info = await stat(file)
         const header = await readSessionHeader(file)
+        let title
+        try {
+          title = await readTitleFromFile(file)
+        } catch {
+          title = undefined
+        }
         sessions.push({
           id: header.id,
+          title: title ?? fallbackTitle(header),
           cwd: header.cwd,
           createdAt: header.createdAt ?? 0,
           sizeBytes: info.size,
           locationPath: file,
+          eventCount: 0,
+          ...(typeof header.parentSession === 'string' ? { parentSessionId: header.parentSession } : {}),
+          ...(typeof header.origin === 'string' ? { origin: header.origin } : {}),
+          ...(typeof header.delegationDepth === 'number' ? { delegationDepth: header.delegationDepth } : {}),
         })
       } catch {
         // 损坏或正在写入的会话跳过
@@ -139,12 +151,48 @@ async function listSessions(home) {
   return sessions
 }
 
+async function readCliWorkspaces(home) {
+  let storage
+  try {
+    storage = await readWorkspaceStorage(home)
+  } catch {
+    console.error('警告：工作区元数据 workspace.json 解析失败，已按无已登记工作区继续导出')
+    return { workspaces: [], pinnedSessionIds: [], archivedSessionIds: [] }
+  }
+  if (!storage || typeof storage !== 'object') {
+    return { workspaces: [], pinnedSessionIds: [], archivedSessionIds: [] }
+  }
+  const tables = storage.tables?.workspaces ?? {}
+  const global = storage.global ?? {}
+  const ids = Array.isArray(global.workspaceIds) ? global.workspaceIds : Object.keys(tables)
+  const workspaces = []
+  for (const id of ids) {
+    const entry = tables[id]
+    if (!entry || typeof entry.path !== 'string' || entry.path.length === 0) continue
+    workspaces.push({ path: entry.path, title: entry.title })
+  }
+  return {
+    workspaces,
+    pinnedSessionIds: Array.isArray(global.pinnedSessionIds) ? global.pinnedSessionIds : [],
+    archivedSessionIds: Array.isArray(global.archivedSessionIds) ? global.archivedSessionIds : [],
+  }
+}
+
 /**
  * @param {{ home: string, out: string, sessions?: string }} options
  */
 async function cmdExport(options) {
   if (!options.home) fail('缺少 --home')
   if (!options.out) fail('缺少 --out')
+  const excludedDirs = typeof options.exclude === 'string'
+    ? options.exclude.split(',').map((item) => item.trim()).filter(Boolean)
+    : []
+  const scanOptions = {}
+  if (options.full === true) scanOptions.full = true
+  if (excludedDirs.length > 0) scanOptions.excludedDirs = excludedDirs
+  const preflight = options['no-preflight'] !== true
+  const strict = options.strict === true
+  const machineName = options['no-machine-name'] === true ? undefined : hostname()
   if (Array.isArray(options.workspace) && options.workspace.length > 0) {
     const { exportWorkspacesOnly } = await import('../host/commands.js')
     const result = await exportWorkspacesOnly(
@@ -152,8 +200,12 @@ async function cmdExport(options) {
       options.out,
       options.workspace,
       {
-        strict: options.strict === true,
-        machineName: options['no-machine-name'] === true ? false : undefined,
+        strict,
+        machineName,
+        full: options.full === true,
+        excludedDirs,
+        compress: options['no-compress'] !== true,
+        preflight,
       },
     )
     if (result.kind !== 'success') fail(result.text)
@@ -182,43 +234,79 @@ async function cmdExport(options) {
     if (selectedSqliteIds.length > 0) fail(sqliteMessage(selectedSqliteIds.length))
     fail('没有可导出的对话')
   }
-  if (selectedSqliteIds.length > 0 && options.strict === true) {
+  if (selectedSqliteIds.length > 0 && strict) {
     fail(sqliteMessage(selectedSqliteIds.length))
   }
   const sqliteNote =
     selectedSqliteIds.length > 0
       ? `（已跳过 ${selectedSqliteIds.length} 个 SQLite 存储会话）`
       : ''
-
-  const planSessions = picked.map((session) => ({
-    packPath: `sessions/${session.id}/session.v4.jsonl.zstd`,
-    sizeBytes: session.sizeBytes,
-  }))
-  const plan = planExport({ sessions: planSessions, includeFiles: false })
-  const manifest = buildManifest({
-    platform: process.platform,
-    dshVersion: 'cli',
-    machineName: options['no-machine-name'] === true ? undefined : hostname(),
-    mode: 'sessions',
-    sessions: picked.map((session) => ({
-      id: session.id,
-      cwd: session.cwd,
-      messageCount: 0,
-      sizeBytes: session.sizeBytes,
-      path: `sessions/${session.id}/session.v4.jsonl.zstd`,
-    })),
-  })
-  const sourcePaths = {}
-  for (const session of picked) {
-    sourcePaths[`sessions/${session.id}/session.v4.jsonl.zstd`] = session.locationPath
+  const includeFiles = options['include-files'] === true || options.files === true
+  const includeAttachments = options['no-attachments'] !== true
+  const org = await readCliWorkspaces(options.home)
+  let exported
+  try {
+    exported = await collectExportClosure({
+      platform: process.platform,
+      targetPlatform: process.platform,
+      dshVersion: 'cli',
+      machineName,
+      dshHome: options.home,
+      // 保留完整会话表供谱系 BFS 解析；SQLite 路由会话清除 locationPath，由闭包按非 JSONL 跳过。
+      sessions: sessions.map((session) =>
+        sqliteIds.has(session.id) ? { ...session, locationPath: undefined } : session,
+      ),
+      wantedIds: [...wanted],
+      workspaces: org.workspaces,
+      pinnedSessionIds: org.pinnedSessionIds,
+      archivedSessionIds: org.archivedSessionIds,
+      includeFiles,
+      includeFork: options['no-fork'] !== true,
+      includeAttachments,
+      preflight,
+      strict,
+      scanOptions,
+      debug: process.env.DSH_PACK_AND_GO_DEBUG === '1',
+    })
+  } catch (error) {
+    if (error && error.exportClosure === true) fail(error.message)
+    throw error
   }
   const written = await buildPackToFile({
-    plan,
-    sourcePaths,
-    manifest,
+    plan: exported.plan,
+    sourcePaths: exported.sourcePaths,
+    manifest: exported.manifest,
     outputPath: options.out,
+    extraEntries: exported.extraEntries,
+    compress: options['no-compress'] !== true,
   })
-  console.log(`已导出 ${picked.length} 个对话到 ${options.out}（${written.bytes} 字节）${sqliteNote}`)
+  const lines = [
+    `已导出 ${exported.sessions.length} 个对话到 ${options.out}（${written.bytes} 字节）${sqliteNote}`,
+  ]
+  if (includeFiles) {
+    lines.push(
+      `含 ${exported.workspaces.length} 个工作区（${exported.plan.counts.files} 个文件）；预检 ${exported.preflightRiskCount} 项`,
+    )
+  } else if (preflight && exported.preflightRan) {
+    lines.push(`预检 ${exported.preflightRiskCount} 项`)
+  }
+  if (exported.workspaces.length > 0) {
+    lines.push(
+      `工作区归组：${exported.workspaces.map((workspace) => `${workspace.title}（${workspace.fileCount} 个文件）`).join('、')}；未分组对话 ${exported.sessions.filter((session) => session.workspaceKey === undefined).length} 个`,
+    )
+  }
+  if (exported.skippedWorkspaces.length > 0) {
+    lines.push(`已跳过无法读取的工作区 ${exported.skippedWorkspaces.length} 个`)
+  }
+  if (!includeAttachments) lines.push('已关闭附件导出')
+  else if (exported.attachments.length > 0) lines.push(`含 ${exported.attachments.length} 个附件`)
+  if (exported.missingAttachments.length > 0) {
+    lines.push(`已跳过缺失附件 ${exported.missingAttachments.length} 项`)
+  }
+  if (exported.nonJsonlSkipped.length > 0) {
+    lines.push(`已跳过 ${exported.nonJsonlSkipped.length} 个非 JSONL 存储会话`)
+  }
+  console.log(lines.join('\n'))
 }
 
 /**
@@ -470,6 +558,15 @@ async function main() {
         'dry-run': { type: 'boolean' },
         strict: { type: 'boolean' },
         'no-machine-name': { type: 'boolean' },
+        'include-files': { type: 'boolean' },
+        files: { type: 'boolean' },
+        attachments: { type: 'boolean' },
+        'no-attachments': { type: 'boolean' },
+        'no-fork': { type: 'boolean' },
+        full: { type: 'boolean' },
+        exclude: { type: 'string' },
+        'no-compress': { type: 'boolean' },
+        'no-preflight': { type: 'boolean' },
         workspace: { type: 'string', multiple: true },
         overwrite: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },

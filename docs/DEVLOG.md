@@ -475,3 +475,22 @@
 - 全量离线测试 `408 tests / 385 pass / 0 fail / 23 skipped`。
 
 **状态**：Commit 3 完成，`G-2` 关闭、`G-3` 导入侧与 `G-5` 导入规划层完成；未 `git push`。
+
+## 201 · 2026-12-23 · 抽离双入口统一导出闭包、单次扫描内存预检前置并对齐 CLI 导出能力
+
+**背景**：Phase 3 Commit 4，销账 `G-3` 导出侧 + `G-4` 上半段 + `G-5` 导出/预检/附件层（Host 与 CLI 导出语义各自为政、`--include-files` 未对齐、`workspace.json` 缺失/损坏降级不一致、预检二次扫描、附件导出未收敛到全事件闭包且未默认开启、仅扫文件时丢失已登记工作区真实标题与置顶/归档状态）。
+
+**变更**
+- `src/core/attachments.js`：`extractAttachmentRefs` 升级为全事件树递归提取（`attachment.attachmentId` 与直接 `attachmentId`，合并保留非空 `name`/`bytes`/`kind`），`collectPackAttachments` 按首选分桶缺失回退探测另一分桶，两桶皆缺记入 `missingAttachments[]` 但不阻断导出。
+- `src/core/preflight.js`：新增 `preflightFromScanEntries(scanResult, targetPlatform)`，直接消费 `scanWorkspace` 的 `entries` 在内存中运行 `classifyEntry` + `detectCaseCollisions`，与 `preflightWorkspace` 同构返回 `{ platform, totalFiles, risks, summary }`，不访问磁盘。
+- 新增 `src/core/export-closure.js`（`src/core/index.js` 导出 `collectExportClosure`）：Host 与 CLI 共用同一会话/工作区/谱系 BFS/组织状态/附件闭包采集与单次扫描预检；`workspace.json` 缺失按无工作区静默降级、损坏给中文告警不崩溃；无论 `includeFiles` 真假均按已登记工作区（相等或子目录最长前缀）归组并写出真实 `workspace.title`；`includeFiles: false` 时 `fileCount: 0 / sizeBytes: 0` 且 ZIP 无 `workspaces/*/files/*`；`manifest.sessions[]` 写出互斥归一后的 `pinned`/`archived`；附件默认开启；`scan` 每工作区仅 1 次 `scanWorkspaceFn`，`preflight` 前置到任何 `pack-*` 之前，`preflight: false` 不发帧不预检；`attachments/` 引用类额外条目直接入包。
+- `src/cli/index.js`：导出改为复用 `collectExportClosure`，保留完整会话表供谱系 BFS（SQLite 路由会话清 `locationPath` 交闭包按非 JSONL 跳过）；`export` 对齐 `--include-files`/`--files`、`--no-attachments`、`--attachments`、`--no-fork`、`--full`、`--exclude`、`--no-compress`、`--no-preflight`、`--no-machine-name` 等参数；成功/失败输出对齐附件与缺失提示。
+- `src/host/commands.js`：`exportAllSessions`/`exportWorkspacesOnly` 统一委托闭包，阶段顺序固定为 `scan → preflight → pack-sessions → pack-workspaces → verify → done`（workspaces 模式无 `pack-sessions`）。
+- `tests/unit/commands.test.mjs`：新增 `E-23`、`E-24`、`E-09`、`E-10`（含 `scanWorkspaceFn` 计数 spy 与阶段序列断言）。
+- `tests/e2e/cli.test.mjs`：新增 `E-24`（CLI）、`C-02`（真实标题/组织状态/谱系连带/附件/缺失与损坏降级）、`E-10`（CLI 默认导出附件与 `--no-attachments`）、`C-03`（同一 `DSH_HOME` 下 Host 与 CLI `--include-files` 语义闭包一致）。
+
+**验证**
+- `npm run check` 通过（90 个 JS/MJS 语法通过，0.4.0 / SPEC v2.1 / DSH 0.3.0-rc.4，93 个文档链接有效）。
+- 全量离线测试 `416 tests / 393 pass / 0 fail / 23 skipped`。
+
+**状态**：Commit 4 完成，`G-3` 导出侧与 `G-4` 上半段关闭；未 `git push`。

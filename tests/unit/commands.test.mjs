@@ -22,6 +22,7 @@ import { buildManifest, buildPackToFile } from '../../src/core/export-pack.js'
 import { readZip } from '../../src/core/zip-reader.js'
 import { scanFrames } from '../../src/core/zstd-frames.js'
 import { sessionDir } from '../../src/core/paths.js'
+import { scanWorkspace } from '../../src/core/scan.js'
 
 function makeSessionBytes(id = 's1', cwd = '/p') {
   const header = {
@@ -273,9 +274,9 @@ test('import 写回会话并保留可解析 header', async () => {
     assert.equal(result.kind, 'success')
     assert.match(result.text, /已导入 1 个对话/)
 
-    // G-2：未归组会话落到 <targetRoot>/_ungrouped（Commit 4 的 E-23 生效后改为工作区标题目录）。
+    // E-23：会话命中已登记工作区 w1（path '/p'，title 'P'），导入后落在 <targetRoot>/P。
     const imported = join(
-      sessionDir(join(deps.dshHome, 'sessions'), join(targetRoot, '_ungrouped'), 's1'),
+      sessionDir(join(deps.dshHome, 'sessions'), join(targetRoot, 'P'), 's1'),
       'session.v4.jsonl.zstd',
     )
     const data = await readFile(imported)
@@ -287,7 +288,7 @@ test('import 写回会话并保留可解析 header', async () => {
         .slice(0, -1),
     )
     assert.equal(header.id, 's1')
-    assert.equal(header.cwd, join(targetRoot, '_ungrouped'))
+    assert.equal(header.cwd, join(targetRoot, 'P'))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -363,7 +364,8 @@ test('inspect 预览包信息与冲突', async () => {
     assert.equal(result.kind, 'success')
     const data = JSON.parse(result.text)
     assert.equal(data.sessions, 1)
-    assert.equal(data.workspaces, 0)
+    // E-23：includeFiles=false 也会按已登记工作区输出归组元数据。
+    assert.equal(data.workspaces, 1)
     assert.equal(data.conflicts.sessions, 1)
     assert.ok(Array.isArray(data.conflictDetails.sessions))
     assert.equal(data.conflictDetails.sessions[0].kind, 'overwrite-in-place')
@@ -993,6 +995,313 @@ test('handleMover 默认不写 mover-debug.log，DSH_PACK_AND_GO_DEBUG=1 时才�
     else process.env.DSH_HOME = previousHome
     if (previousDebug === undefined) delete process.env.DSH_PACK_AND_GO_DEBUG
     else process.env.DSH_PACK_AND_GO_DEBUG = previousDebug
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('E-23：includeFiles=false 仍按已登记工作区输出真实标题与归组元数据', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-e23-'))
+  try {
+    const specs = [
+      { id: 's1', cwd: '/root/dir-x/sub' },
+      { id: 's2', cwd: '/root/dir-y/deep' },
+      { id: 's3', cwd: '/other' },
+    ]
+    const listed = []
+    for (const spec of specs) {
+      const bytes = makeSessionBytes(spec.id, spec.cwd)
+      const file = join(dir, `${spec.id}.v4.jsonl.zstd`)
+      await writeFile(file, bytes)
+      listed.push({
+        header: { id: spec.id, cwd: spec.cwd, createdAt: 1 },
+        sizeBytes: bytes.length,
+        location: { kind: 'jsonl', path: file },
+      })
+    }
+    const deps = {
+      workspaceRegistry: {
+        list: () => [
+          { id: 'w1', path: '/root/dir-x', title: 'My App', sessionIds: ['s1'] },
+          { id: 'w2', path: '/root/dir-y', title: 'Second', sessionIds: ['s2'] },
+        ],
+        create: async (path, title) => ({ id: `id-${path}`, path, title }),
+      },
+      sessionPersistence: { list: async () => listed },
+      sessionQuery: undefined,
+      dshHome: join(dir, 'home'),
+      platform: 'linux',
+      dshVersion: 'test',
+    }
+    const out = join(dir, 'out.dshpack')
+    const result = await exportAllSessions(deps, out, [], false)
+    assert.equal(result.kind, 'success', result.text)
+    const { entries } = readZip(await readFile(out))
+    const names = entries.map((entry) => entry.name)
+    assert.equal(names.filter((name) => /^workspaces\/.*\/files\//.test(name)).length, 0)
+    const manifest = JSON.parse(entries.find((entry) => entry.name === 'manifest.json').data.toString())
+    assert.equal(manifest.mode, 'sessions')
+    assert.equal(manifest.sessions[0].workspaceKey, 'ws-1')
+    assert.equal(manifest.sessions[1].workspaceKey, 'ws-2')
+    assert.equal(manifest.sessions[2].workspaceKey, undefined)
+    assert.equal(manifest.workspaces.length, 2)
+    assert.deepEqual(
+      manifest.workspaces.map((w) => ({
+        key: w.key,
+        title: w.title,
+        fileCount: w.fileCount,
+        sizeBytes: w.sizeBytes,
+      })),
+      [
+        { key: 'ws-1', title: 'My App', fileCount: 0, sizeBytes: 0 },
+        { key: 'ws-2', title: 'Second', fileCount: 0, sizeBytes: 0 },
+      ],
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('E-24：导出置顶/归档互斥归一化写出 pinned 与 archived', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-e24-'))
+  try {
+    const ids = ['s_pin', 's_arc', 's_norm', 's_both']
+    const listed = []
+    for (const id of ids) {
+      const bytes = makeSessionBytes(id, '/p')
+      const file = join(dir, `${id}.v4.jsonl.zstd`)
+      await writeFile(file, bytes)
+      listed.push({
+        header: { id, cwd: '/p', createdAt: 1 },
+        sizeBytes: bytes.length,
+        location: { kind: 'jsonl', path: file },
+      })
+    }
+    const deps = {
+      workspaceRegistry: {
+        list: () => [{ id: 'w1', path: '/p', title: 'P', sessionIds: ids }],
+        create: async (path, title) => ({ id: `id-${path}`, path, title }),
+        pinnedSessionIds: ['s_pin', 's_both'],
+        archivedSessionIds: ['s_arc', 's_both'],
+      },
+      sessionPersistence: { list: async () => listed },
+      sessionQuery: undefined,
+      dshHome: join(dir, 'home'),
+      platform: 'linux',
+      dshVersion: 'test',
+    }
+    const out = join(dir, 'out.dshpack')
+    const result = await exportAllSessions(deps, out)
+    assert.equal(result.kind, 'success', result.text)
+    const { entries } = readZip(await readFile(out))
+    const manifest = JSON.parse(entries.find((entry) => entry.name === 'manifest.json').data.toString())
+    assert.equal(manifest.schemaVersion, 2)
+    const byId = new Map(manifest.sessions.map((s) => [s.id, { pinned: s.pinned, archived: s.archived }]))
+    assert.deepEqual(byId.get('s_pin'), { pinned: true, archived: false })
+    assert.deepEqual(byId.get('s_arc'), { pinned: false, archived: true })
+    assert.deepEqual(byId.get('s_norm'), { pinned: false, archived: false })
+    assert.deepEqual(byId.get('s_both'), { pinned: false, archived: true })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('E-09：单次扫描 + 内存预检前置，两种导出模式阶段严格按序', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-e09-'))
+  try {
+    const workspaceRoot = join(dir, 'proj')
+    await mkdir(join(workspaceRoot, 'sub'), { recursive: true })
+    await writeFile(join(workspaceRoot, 'a.txt'), 'alpha')
+    await writeFile(join(workspaceRoot, 'sub', 'b.txt'), 'beta')
+    const bytes = makeSessionBytes('s1', workspaceRoot)
+    const file = join(dir, 's1.v4.jsonl.zstd')
+    await writeFile(file, bytes)
+    const deps = {
+      workspaceRegistry: {
+        list: () => [{ id: 'w1', path: workspaceRoot, title: 'Proj', sessionIds: ['s1'] }],
+        create: async (path, title) => ({ id: `id-${path}`, path, title }),
+      },
+      sessionPersistence: {
+        list: async () => [
+          {
+            header: { id: 's1', cwd: workspaceRoot, createdAt: 1 },
+            sizeBytes: bytes.length,
+            location: { kind: 'jsonl', path: file },
+          },
+        ],
+      },
+      sessionQuery: undefined,
+      dshHome: join(dir, 'home'),
+      platform: process.platform,
+      dshVersion: 'test',
+    }
+    const distinctStages = (events) => {
+      const order = []
+      for (const event of events) {
+        if (order[order.length - 1] !== event.stage) order.push(event.stage)
+      }
+      return order
+    }
+
+    let scanCalls = 0
+    const eventsA = []
+    const resultA = await exportAllSessions(deps, join(dir, 'a.dshpack'), [], true, {
+      onProgress: (event) => eventsA.push(event),
+      scanWorkspaceFn: (root, options) => {
+        scanCalls += 1
+        return scanWorkspace(root, options)
+      },
+    })
+    assert.equal(resultA.kind, 'success', resultA.text)
+    assert.equal(scanCalls, 1)
+    assert.deepEqual(distinctStages(eventsA), [
+      'scan',
+      'preflight',
+      'pack-sessions',
+      'pack-workspaces',
+      'verify',
+      'done',
+    ])
+    const stageOrder = eventsA.map((e) => e.stage)
+    const firstPack = stageOrder.findIndex((s) => s.startsWith('pack-'))
+    const lastPreflight = stageOrder.lastIndexOf('preflight')
+    assert.ok(lastPreflight >= 0 && lastPreflight < firstPack)
+
+    scanCalls = 0
+    const eventsB = []
+    const resultB = await exportWorkspacesOnly(deps, join(dir, 'b.dshpack'), [workspaceRoot], {
+      onProgress: (event) => eventsB.push(event),
+      scanWorkspaceFn: (root, options) => {
+        scanCalls += 1
+        return scanWorkspace(root, options)
+      },
+    })
+    assert.equal(resultB.kind, 'success', resultB.text)
+    assert.equal(scanCalls, 1)
+    assert.deepEqual(distinctStages(eventsB), [
+      'scan',
+      'preflight',
+      'pack-workspaces',
+      'verify',
+      'done',
+    ])
+
+    scanCalls = 0
+    const eventsC = []
+    const resultC = await exportAllSessions(deps, join(dir, 'c.dshpack'), [], true, {
+      preflight: false,
+      onProgress: (event) => eventsC.push(event),
+      scanWorkspaceFn: (root, options) => {
+        scanCalls += 1
+        return scanWorkspace(root, options)
+      },
+    })
+    assert.equal(resultC.kind, 'success', resultC.text)
+    assert.equal(scanCalls, 1)
+    assert.equal(eventsC.some((event) => event.stage === 'preflight'), false)
+    assert.deepEqual(distinctStages(eventsC), [
+      'scan',
+      'pack-sessions',
+      'pack-workspaces',
+      'verify',
+      'done',
+    ])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('E-10：Host 默认开启附件导出，缺失对象记警告不阻断，显式关闭不收集', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-e10-'))
+  try {
+    const home = join(dir, 'home')
+    const img = 'a'.repeat(64)
+    const doc = 'b'.repeat(64)
+    const missing = 'c'.repeat(64)
+    const imgPath = join(home, 'attachments', 'v1', 'objects', 'aa', img)
+    const docPath = join(home, 'attachments', 'v1', 'file-objects', 'bb', doc)
+    const refPath = join(home, 'attachments', 'v1', 'files', 'bb', doc, 'note.txt')
+    await mkdir(join(home, 'attachments', 'v1', 'objects', 'aa'), { recursive: true })
+    await mkdir(join(home, 'attachments', 'v1', 'file-objects', 'bb'), { recursive: true })
+    await mkdir(join(home, 'attachments', 'v1', 'files', 'bb', doc), { recursive: true })
+    await writeFile(imgPath, 'img-bytes')
+    await writeFile(docPath, 'doc-bytes')
+    await writeFile(refPath, 'doc-bytes')
+    const header = {
+      type: 'session',
+      version: 4,
+      id: 's1',
+      createdAt: 1700000000000,
+      isSeeded: false,
+      delegationDepth: 0,
+      cwd: '/p',
+    }
+    const events = [
+      header,
+      {
+        type: 'user/message',
+        data: {
+          message: {
+            content: [
+              { type: 'image', attachment: { attachmentId: `sha256:${img}`, mediaType: 'image/png', bytes: 9 } },
+            ],
+          },
+        },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          content: [
+            { type: 'file', attachment: { attachmentId: `sha256:${doc}`, name: 'note.txt', bytes: 9 } },
+            { type: 'file', attachment: { attachmentId: `sha256:${missing}`, name: 'ghost.bin', bytes: 1 } },
+          ],
+        },
+      },
+    ]
+    const bytes = Buffer.concat(
+      events.map((event) => zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(event)}\n`))),
+    )
+    const file = join(dir, 's1.v4.jsonl.zstd')
+    await writeFile(file, bytes)
+    const deps = {
+      workspaceRegistry: {
+        list: () => [{ id: 'w1', path: '/p', title: 'P', sessionIds: ['s1'] }],
+        create: async (path, title) => ({ id: `id-${path}`, path, title }),
+      },
+      sessionPersistence: {
+        list: async () => [
+          {
+            header: { id: 's1', cwd: '/p', createdAt: 1 },
+            sizeBytes: bytes.length,
+            location: { kind: 'jsonl', path: file },
+          },
+        ],
+      },
+      sessionQuery: undefined,
+      dshHome: home,
+      platform: 'linux',
+      dshVersion: 'test',
+    }
+
+    const out = join(dir, 'out.dshpack')
+    const result = await exportAllSessions(deps, out)
+    assert.equal(result.kind, 'success', result.text)
+    assert.match(result.text, /已跳过缺失附件 1 项/)
+    const { entries } = readZip(await readFile(out))
+    const names = entries.map((entry) => entry.name)
+    assert.ok(names.includes(`attachments/v1/objects/aa/${img}`))
+    assert.ok(names.includes(`attachments/v1/file-objects/bb/${doc}`))
+    assert.ok(names.includes(`attachments/v1/files/bb/${doc}/note.txt`))
+    const manifest = JSON.parse(entries.find((entry) => entry.name === 'manifest.json').data.toString())
+    assert.equal(manifest.attachments.length, 2)
+    assert.equal(manifest.attachments.filter((a) => a.id === `sha256:${doc}`).length, 1)
+
+    const off = join(dir, 'off.dshpack')
+    const offResult = await exportAllSessions(deps, off, [], false, { attachments: false })
+    assert.equal(offResult.kind, 'success', offResult.text)
+    assert.match(offResult.text, /已关闭附件导出/)
+    const offEntries = readZip(await readFile(off))
+    assert.equal(offEntries.entries.filter((entry) => entry.name.startsWith('attachments/')).length, 0)
+  } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })

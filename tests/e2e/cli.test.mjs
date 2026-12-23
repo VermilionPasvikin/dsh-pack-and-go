@@ -806,3 +806,293 @@ test('I-36：Host 导入与 CLI import --overwrite 的组织状态互斥合并�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+function sessionV4Bytes(id, cwd, { headerExtra = {}, events = [] } = {}) {
+  const header = {
+    type: 'session',
+    version: 4,
+    id,
+    createdAt: 1700000000000,
+    isSeeded: false,
+    delegationDepth: 0,
+    cwd,
+    ...headerExtra,
+  }
+  const lines = [header, ...events]
+  return Buffer.concat(lines.map((line) => zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(line)}\n`))))
+}
+
+async function writeSessionFile(home, id, cwd, bytes) {
+  const dirPath = join(home, 'sessions', `--${projectKey(cwd).slice(2, -2)}--`, id)
+  await mkdir(dirPath, { recursive: true })
+  await writeFile(join(dirPath, 'session.v4.jsonl.zstd'), bytes)
+}
+
+async function writeWorkspaceStorage(home, { workspaces = [], pinned = [], archived = [] }) {
+  await mkdir(join(home, 'storages'), { recursive: true })
+  const tables = {}
+  const ids = []
+  for (const workspace of workspaces) {
+    ids.push(workspace.id)
+    tables[workspace.id] = {
+      id: workspace.id,
+      path: workspace.path,
+      title: workspace.title,
+      sessionIds: workspace.sessionIds ?? [],
+    }
+  }
+  const data = {
+    unit: { name: 'workspace', version: 2 },
+    global: {
+      initialized: true,
+      workspaceIds: ids,
+      pinnedSessionIds: pinned,
+      archivedSessionIds: archived,
+    },
+    tables: { workspaces: tables },
+  }
+  const file = join(home, 'storages', 'workspace.json')
+  await writeFile(file, JSON.stringify(data, null, 2))
+  return { file, data }
+}
+
+function readZipManifest(buffer) {
+  const { entries } = readZip(buffer)
+  const names = entries.map((entry) => entry.name)
+  const manifest = JSON.parse(entries.find((entry) => entry.name === 'manifest.json').data.toString())
+  return { manifest, names }
+}
+
+test('E-24：CLI export 写出置顶/归档互斥归一化布尔值且不改写源 workspace.json', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-e24-cli-'))
+  try {
+    const home = join(dir, 'home')
+    await mkdir(home, { recursive: true })
+    const ids = ['s_pin', 's_arc', 's_norm', 's_both']
+    for (const id of ids) {
+      await writeSessionFile(home, id, '/p', sessionBytes(id, '/p'))
+    }
+    const { file, data } = await writeWorkspaceStorage(home, {
+      workspaces: [{ id: 'w1', path: '/p', title: 'P', sessionIds: ids }],
+      pinned: ['s_pin', 's_both'],
+      archived: ['s_arc', 's_both'],
+    })
+    const before = await readFile(file, 'utf8')
+    const out = join(dir, 'cli.dshpack')
+    const result = runCli(['export', '--home', home, '--out', out])
+    assert.equal(result.status, 0, result.stderr)
+    const { manifest } = readZipManifest(await readFile(out))
+    assert.equal(manifest.schemaVersion, 2)
+    const byId = new Map(manifest.sessions.map((s) => [s.id, { pinned: s.pinned, archived: s.archived }]))
+    assert.deepEqual(byId.get('s_pin'), { pinned: true, archived: false })
+    assert.deepEqual(byId.get('s_arc'), { pinned: false, archived: true })
+    assert.deepEqual(byId.get('s_norm'), { pinned: false, archived: false })
+    assert.deepEqual(byId.get('s_both'), { pinned: false, archived: true })
+    assert.equal(await readFile(file, 'utf8'), before, '导出不得改写源 workspace.json')
+    assert.equal(data.global.pinnedSessionIds.length, 2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('C-02：CLI 默认导出含真实标题/组织状态/谱系/附件，workspace.json 缺失或损坏可降级', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-c02-'))
+  try {
+    const home = join(dir, 'home')
+    await mkdir(home, { recursive: true })
+    const digest = 'a'.repeat(64)
+    const imagePath = join(home, 'attachments', 'v1', 'objects', 'aa', digest)
+    await mkdir(join(home, 'attachments', 'v1', 'objects', 'aa'), { recursive: true })
+    await writeFile(imagePath, 'img-bytes')
+    const attachmentEvent = {
+      type: 'user/message',
+      data: {
+        message: {
+          content: [
+            { type: 'image', attachment: { attachmentId: `sha256:${digest}`, mediaType: 'image/png', bytes: 9 } },
+          ],
+        },
+      },
+    }
+    await writeSessionFile(
+      home,
+      'main',
+      '/root/proj-a/sub',
+      sessionV4Bytes('main', '/root/proj-a/sub', {
+        events: [attachmentEvent],
+      }),
+    )
+    await writeSessionFile(home, 'side', '/root/proj-a', sessionV4Bytes('side', '/root/proj-a', {
+      headerExtra: { parentSession: 'main', origin: 'side' },
+    }))
+    await writeSessionFile(home, 'rewound', '/root/proj-a', sessionV4Bytes('rewound', '/root/proj-a', {
+      headerExtra: { parentSession: 'main', origin: 'rewind' },
+    }))
+    await writeSessionFile(home, 'old', '/root/proj-b', sessionV4Bytes('old', '/root/proj-b', {
+      headerExtra: { origin: 'rewind' },
+    }))
+    await writeWorkspaceStorage(home, {
+      workspaces: [
+        { id: 'w1', path: '/root/proj-a', title: 'Real Title', sessionIds: ['main', 'side'] },
+        { id: 'w2', path: '/root/proj-b', title: 'Second', sessionIds: ['old'] },
+      ],
+      pinned: ['main'],
+      archived: ['old'],
+    })
+    const out = join(dir, 'default.dshpack')
+    const result = runCli(['export', '--home', home, '--out', out, '--sessions', 'main'])
+    assert.equal(result.status, 0, result.stderr)
+    const { manifest, names } = readZipManifest(await readFile(out))
+    assert.equal(manifest.mode, 'sessions')
+    assert.equal(names.filter((name) => name.startsWith('workspaces/')).length, 0)
+    assert.deepEqual(manifest.workspaces.map((w) => ({ key: w.key, title: w.title, fileCount: w.fileCount, sizeBytes: w.sizeBytes })), [
+      { key: 'ws-1', title: 'Real Title', fileCount: 0, sizeBytes: 0 },
+    ])
+    assert.equal(manifest.workspaces[0].title, 'Real Title', '已登记工作区必须保留真实 title 而非 basename')
+    const byId = new Map(manifest.sessions.map((s) => [s.id, s]))
+    assert.ok(byId.has('main'))
+    assert.ok(byId.has('side'), 'side 子会话应自动连带')
+    assert.equal(byId.has('old'), false, '未选中的无关会话不得拉入')
+    assert.equal(byId.has('rewound'), false, 'origin=rewind 的子会话不得自动连带')
+    assert.equal(byId.get('main').workspaceKey, 'ws-1')
+    assert.equal(byId.get('main').pinned, true)
+    assert.equal(byId.get('main').archived, false)
+    assert.ok(byId.get('side').pinned === false && byId.get('side').archived === false)
+    assert.ok(names.includes(`attachments/v1/objects/aa/${digest}`))
+    assert.ok(manifest.attachments.some((a) => a.id === `sha256:${digest}`))
+
+    // workspace.json 缺失：静默降级
+    const missingHome = join(dir, 'home-missing')
+    await mkdir(missingHome, { recursive: true })
+    await writeSessionFile(missingHome, 'solo', '/root/standalone', sessionV4Bytes('solo', '/root/standalone'))
+    const missingOut = join(dir, 'missing.dshpack')
+    const missing = runCli(['export', '--home', missingHome, '--out', missingOut])
+    assert.equal(missing.status, 0, missing.stderr)
+    const missingManifest = readZipManifest(await readFile(missingOut)).manifest
+    assert.deepEqual(missingManifest.sessions.map((s) => s.id), ['solo'])
+    assert.equal(missingManifest.workspaces.length, 0)
+
+    // workspace.json 损坏：明确中文降级告警，仍导出会话
+    const corruptHome = join(dir, 'home-corrupt')
+    await mkdir(join(corruptHome, 'storages'), { recursive: true })
+    await writeSessionFile(corruptHome, 'solo', '/root/standalone', sessionV4Bytes('solo', '/root/standalone'))
+    await writeFile(join(corruptHome, 'storages', 'workspace.json'), '{ not-valid-json')
+    const corruptOut = join(dir, 'corrupt.dshpack')
+    const corrupt = runCli(['export', '--home', corruptHome, '--out', corruptOut])
+    assert.equal(corrupt.status, 0, corrupt.stderr)
+    assert.match(corrupt.stderr, /workspace\.json/)
+    assert.match(corrupt.stderr, /解析失败/)
+    const corruptManifest = readZipManifest(await readFile(corruptOut)).manifest
+    assert.deepEqual(corruptManifest.sessions.map((s) => s.id), ['solo'])
+    assert.equal(corruptManifest.workspaces.length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('E-10：CLI 默认导出附件，--no-attachments 显式关闭', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-e10-cli-'))
+  try {
+    const home = join(dir, 'home')
+    await mkdir(home, { recursive: true })
+    const digest = 'b'.repeat(64)
+    const objectPath = join(home, 'attachments', 'v1', 'objects', 'bb', digest)
+    await mkdir(join(home, 'attachments', 'v1', 'objects', 'bb'), { recursive: true })
+    await writeFile(objectPath, 'img-bytes')
+    await writeSessionFile(home, 's1', '/p', sessionV4Bytes('s1', '/p', {
+      events: [
+        {
+          type: 'tool/result',
+          data: { content: [{ type: 'image', attachment: { attachmentId: `sha256:${digest}`, mediaType: 'image/png', bytes: 9 } }] },
+        },
+      ],
+    }))
+    const onOut = join(dir, 'on.dshpack')
+    const on = runCli(['export', '--home', home, '--out', onOut])
+    assert.equal(on.status, 0, on.stderr)
+    const onZip = readZipManifest(await readFile(onOut))
+    assert.equal(onZip.manifest.attachments.length, 1)
+    assert.ok(onZip.names.includes(`attachments/v1/objects/bb/${digest}`))
+
+    const offOut = join(dir, 'off.dshpack')
+    const off = runCli(['export', '--home', home, '--out', offOut, '--no-attachments'])
+    assert.equal(off.status, 0, off.stderr)
+    assert.match(off.stdout, /已关闭附件导出/)
+    const offZip = readZipManifest(await readFile(offOut))
+    assert.equal(offZip.manifest.attachments.length, 0)
+    assert.equal(offZip.names.filter((name) => name.startsWith('attachments/')).length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('C-03：同一 DSH_HOME 下 Host 导出与 CLI --include-files 语义闭包一致', async () => {
+  const { exportAllSessions } = await import('../../src/host/commands.js')
+  const { realpath } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-c03-'))
+  try {
+    const home = join(dir, 'home')
+    const projectRoot = join(dir, 'proj-a')
+    await mkdir(join(projectRoot, 'sub'), { recursive: true })
+    await mkdir(home, { recursive: true })
+    await writeFile(join(projectRoot, 'a.txt'), 'alpha')
+    await writeFile(join(projectRoot, 'sub', 'b.txt'), 'beta')
+    const canonicalProject = await realpath(projectRoot)
+    const digest = 'c'.repeat(64)
+    await mkdir(join(home, 'attachments', 'v1', 'objects', 'cc'), { recursive: true })
+    await writeFile(join(home, 'attachments', 'v1', 'objects', 'cc', digest), 'img-bytes')
+    const bytes = sessionV4Bytes('main', join(canonicalProject, 'sub'), {
+      events: [
+        {
+          type: 'user/message',
+          data: { message: { content: [{ type: 'image', attachment: { attachmentId: `sha256:${digest}`, mediaType: 'image/png', bytes: 9 } }] } },
+        },
+      ],
+    })
+    await writeSessionFile(home, 'main', join(canonicalProject, 'sub'), bytes)
+    const { file } = await writeWorkspaceStorage(home, {
+      workspaces: [{ id: 'w1', path: canonicalProject, title: 'Alpha', sessionIds: ['main'] }],
+      pinned: ['main'],
+    })
+    await readFile(file)
+    const deps = {
+      workspaceRegistry: {
+        list: () => [{ id: 'w1', path: canonicalProject, title: 'Alpha', sessionIds: ['main'] }],
+        create: async (path, title) => ({ id: `id-${path}`, path, title }),
+      },
+      sessionPersistence: {
+        list: async () => [
+          {
+            header: { id: 'main', cwd: join(canonicalProject, 'sub'), createdAt: 1 },
+            sizeBytes: bytes.length,
+            location: { kind: 'jsonl', path: join(home, 'sessions', `--${projectKey(join(canonicalProject, 'sub')).slice(2, -2)}--`, 'main', 'session.v4.jsonl.zstd') },
+          },
+        ],
+      },
+      sessionQuery: undefined,
+      dshHome: home,
+      platform: process.platform,
+      dshVersion: 'test',
+    }
+    const uiPack = join(dir, 'ui.dshpack')
+    const hostResult = await exportAllSessions(deps, uiPack, [], true)
+    assert.equal(hostResult.kind, 'success', hostResult.text)
+    const cliPack = join(dir, 'cli.dshpack')
+    const cliResult = runCli(['export', '--home', home, '--out', cliPack, '--include-files'])
+    assert.equal(cliResult.status, 0, cliResult.stderr)
+
+    const ui = readZipManifest(await readFile(uiPack))
+    const cli = readZipManifest(await readFile(cliPack))
+    assert.deepEqual(ui.manifest.sessions.map((s) => ({ id: s.id, workspaceKey: s.workspaceKey, pinned: s.pinned, archived: s.archived })).sort((a, b) => a.id.localeCompare(b.id)), cli.manifest.sessions.map((s) => ({ id: s.id, workspaceKey: s.workspaceKey, pinned: s.pinned, archived: s.archived })).sort((a, b) => a.id.localeCompare(b.id)))
+    const wsSummary = (m) => m.workspaces.map((w) => ({ key: w.key, title: w.title, fileCount: w.fileCount, sizeBytes: w.sizeBytes }))
+    assert.deepEqual(wsSummary(ui.manifest), wsSummary(cli.manifest))
+    const attachmentIds = (m) => m.attachments.map((a) => a.id).sort()
+    assert.deepEqual(attachmentIds(ui.manifest), attachmentIds(cli.manifest))
+    assert.deepEqual([...ui.names].sort(), [...cli.names].sort())
+    assert.ok(ui.names.some((name) => /^workspaces\/ws-1\/files\/a\.txt$/.test(name)))
+    const aEntry = readZip(await readFile(uiPack)).entries.find((e) => e.name === 'workspaces/ws-1/files/a.txt')
+    assert.equal(aEntry.data.toString(), 'alpha')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

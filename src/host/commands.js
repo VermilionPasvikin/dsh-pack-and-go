@@ -30,9 +30,11 @@ import {
   packAttachmentPath,
   parseAttachmentId,
   parseManifest,
+  collectExportClosure,
   planExport,
   planImportTargets,
   preflightWorkspace,
+  readWorkspaceStorage,
   readZipEntry,
   resolveWorkspaceTitle,
   restoreAttachments,
@@ -137,6 +139,49 @@ export async function resolveExportTarget(targetPath, name) {
  * @param {{ strict?: boolean, machineName?: string|false }} [options] strict=true 时任一工作区无法读取即中止（P1-4）；machineName=false 时不写来源机器名（ADR-0022）
  * @returns {Promise<{ kind: 'success'|'error', text: string }>}
  */
+async function readHostOrganization(deps) {
+  const registry = deps.workspaceRegistry ?? {}
+  let pinned = null
+  let archived = null
+  try {
+    if (Array.isArray(registry.pinnedSessionIds)) pinned = registry.pinnedSessionIds
+    else if (typeof registry.getPinnedSessionIds === 'function') pinned = await registry.getPinnedSessionIds()
+  } catch { pinned = null }
+  try {
+    if (Array.isArray(registry.archivedSessionIds)) archived = registry.archivedSessionIds
+    else if (typeof registry.getArchivedSessionIds === 'function') archived = await registry.getArchivedSessionIds()
+  } catch { archived = null }
+  let storageWarning = ''
+  if ((pinned === null || archived === null) && typeof deps.dshHome === 'string' && deps.dshHome.length > 0) {
+    try {
+      const data = await readWorkspaceStorage(deps.dshHome)
+      if (data && typeof data === 'object') {
+        const global = data.global ?? {}
+        if (pinned === null && Array.isArray(global.pinnedSessionIds)) pinned = global.pinnedSessionIds
+        if (archived === null && Array.isArray(global.archivedSessionIds)) archived = global.archivedSessionIds
+      }
+    } catch (error) {
+      if (error instanceof SyntaxError || error?.code === 'WORKSPACE_STORAGE_CORRUPT') {
+        storageWarning = '工作区元数据 workspace.json 解析失败，已按无已登记工作区继续导出'
+      }
+    }
+  }
+  return {
+    pinnedSessionIds: Array.isArray(pinned) ? [...pinned] : [],
+    archivedSessionIds: Array.isArray(archived) ? [...archived] : [],
+    warning: storageWarning,
+  }
+}
+
+function buildExportScanOptions(options) {
+  const scanOptions = {}
+  if (options.full === true) scanOptions.full = true
+  if (Array.isArray(options.excludedDirs) && options.excludedDirs.length > 0) {
+    scanOptions.excludedDirs = [...DEFAULT_EXCLUDED_DIRS, ...options.excludedDirs]
+  }
+  return scanOptions
+}
+
 export async function exportWorkspacesOnly(deps, targetPath, workspacePaths, options = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim().length === 0) {
     return errorResult('请填写保存位置。')
@@ -150,117 +195,70 @@ export async function exportWorkspacesOnly(deps, targetPath, workspacePaths, opt
   const progress = progressContext(options)
   try {
     const platform = deps.platform ?? process.platform
-    const workspaces = []
+    let exported
+    try {
+      exported = await collectExportClosure({
+        mode: 'workspaces',
+        platform,
+        targetPlatform: deps.targetPlatform ?? platform,
+        dshVersion: deps.dshVersion ?? 'unknown',
+        machineName: resolveMachineName(options),
+        workspacePaths: paths,
+        preflight: options.preflight !== false,
+        strict: options.strict === true,
+        scanOptions: buildExportScanOptions(options),
+        scanWorkspaceFn: options.scanWorkspaceFn,
+        emit: (event) => progress.emit(event),
+        ensureActive: () => progress.ensureActive(),
+        debug: debugEnabled(),
+      })
+    } catch (error) {
+      if (error && error.exportClosure === true) return errorResult(error.message)
+      throw error
+    }
+    const { workspaces, extraEntries, skippedWorkspaces } = exported
     const planItems = []
-    const sourcePaths = {}
-    const extraEntries = []
-    // P1-4：扫描失败不静默——逐条记录并在结果里报告（--strict 时直接中止）。
-    const skippedWorkspaces = []
-    let dereferencedLinks = 0
-    let skippedLinks = 0
-    for (const [index, rawPath] of paths.entries()) {
-      progress.ensureActive()
-      progress.emit({
-        stage: 'scan',
-        status: 'running',
-        done: index,
-        total: paths.length,
-        message: `扫描工作区 ${rawPath.trim()}`,
-      })
-      const sourcePath = rawPath.trim()
-      let info
-      try {
-        info = await stat(sourcePath)
-      } catch {
-        return errorResult(`工作区目录不存在：${sourcePath}`)
-      }
-      if (!info.isDirectory()) {
-        return errorResult(`不是目录：${sourcePath}`)
-      }
-      let canonical = sourcePath
-      try {
-        canonical = await realpath(sourcePath)
-      } catch {
-        // 无法 realpath 时保留原路径
-      }
-      const key = `ws-${index + 1}`
-      let scan
-      try {
-        scan = await scanWorkspace(canonical, {})
-      } catch (scanError) {
-        skippedWorkspaces.push({
-          path: canonical,
-          reason: scanError instanceof Error ? scanError.message : String(scanError),
+    let totalPlanBytes = 0
+    for (const workspace of workspaces) {
+      for (const file of workspace.files ?? []) {
+        planItems.push({
+          kind: 'workspace-file',
+          path: `workspaces/${workspace.key}/files/${file.relPath}`,
+          size: file.size ?? 0,
         })
-        continue
+        totalPlanBytes += file.size ?? 0
       }
-      dereferencedLinks += scan.entries.filter((entry) => entry.dereferenced === true).length
-      skippedLinks += scan.excluded.filter((entry) =>
-        String(entry.reason ?? '').startsWith('symlink-'),
-      ).length
-      const files = scan.entries.filter((entry) => entry.isDir !== true)
-      const dirs = scan.entries.filter((entry) => entry.isDir === true)
-      for (const entry of files) {
-        const packPath = `workspaces/${key}/files/${entry.relPath}`
-        planItems.push({ path: packPath, sizeBytes: entry.size })
-        sourcePaths[packPath] = join(canonical, entry.relPath)
-      }
-      // 目录条目保留空目录结构（导入端 restoreWorkspaceFiles 已支持）。
-      for (const entry of dirs) {
-        extraEntries.push({
-          name: `workspaces/${key}/files/${entry.relPath}/`,
-          isDir: true,
-          // ADR-0016 B2：目录条目记录真实 mode，导入端按包内权限恢复。
-          mode: entry.mode,
-        })
-      }
-      workspaces.push({
-        key,
-        title: basename(canonical) || canonical,
-        sourcePath: canonical,
-        sourcePlatform: platform,
-        fileCount: files.length,
-        sizeBytes: files.reduce((sum, entry) => sum + entry.size, 0),
-        root: `workspaces/${key}/files`,
-      })
     }
-    progress.emit({
-      stage: 'scan',
-      status: 'running',
-      done: paths.length,
-      total: paths.length,
-      message: '扫描完成',
-    })
-    if (skippedWorkspaces.length > 0 && options.strict === true) {
-      return errorResult(
-        `导出中止（--strict）：${skippedWorkspaces.length} 个工作区无法读取：${describeSkips(skippedWorkspaces)}`,
-      )
-    }
-    if (workspaces.length === 0) {
-      return errorResult(
-        `没有可导出的工作区（全部无法读取）：${describeSkips(skippedWorkspaces)}`,
-      )
-    }
-    const manifest = buildManifest({
-      platform,
-      dshVersion: deps.dshVersion ?? 'unknown',
-      machineName: resolveMachineName(options),
+    const plan = {
       mode: 'workspaces',
-      sessions: [],
-      workspaces,
-      attachments: [],
-    })
+      items: planItems,
+      counts: { sessions: 0, workspaces: workspaces.length, attachments: 0, files: planItems.length },
+      totalBytes: totalPlanBytes,
+    }
+    const sourcePaths = {}
+    for (const workspace of workspaces) {
+      for (const file of workspace.files ?? []) {
+        sourcePaths[`workspaces/${workspace.key}/files/${file.relPath}`] = join(workspace.scanRoot, file.relPath)
+      }
+    }
     progress.ensureActive()
     progress.emit({ stage: 'pack-workspaces', status: 'running', done: 0, total: 1 })
     const resolvedTarget = await resolveExportTarget(targetPath, undefined)
     const written = await buildPackToFile({
-      plan: { items: planItems },
+      plan,
       sourcePaths,
-      manifest,
+      manifest: exported.manifest,
       outputPath: resolvedTarget,
       extraEntries,
       readme: 'dsh-pack-and-go 工作区迁移包（不含对话）\n',
+      compress: options.compress !== false,
     })
+    progress.ensureActive()
+    progress.emit({ stage: 'verify', status: 'running', done: 0, total: 1, message: '校验导出包' })
+    const verifyBuffer = await readFile(resolvedTarget)
+    const verified = parseManifest(readZipEntry(verifyBuffer, 'manifest.json').data.toString('utf8'))
+    if (verified.mode !== 'workspaces') throw new Error('导出包校验失败：manifest.mode 不符')
+    progress.emit({ stage: 'verify', status: 'running', done: 1, total: 1, message: '校验完成' })
     const skippedNote =
       skippedWorkspaces.length > 0
         ? `；${skippedWorkspaces.length} 个工作区无法读取已跳过：${describeSkips(skippedWorkspaces)}`
@@ -268,9 +266,9 @@ export async function exportWorkspacesOnly(deps, targetPath, workspacePaths, opt
     progress.emit({ stage: 'done', status: 'success', done: 1, total: 1, message: '导出完成' })
     return {
       kind: 'success',
-      text: `已导出 ${workspaces.length} 个工作区（${planItems.length} 个文件）到 ${resolvedTarget}（${written.bytes} 字节）${
-        dereferencedLinks > 0 ? `；解引用 ${dereferencedLinks} 个符号链接` : ''
-      }${skippedLinks > 0 ? `；跳过 ${skippedLinks} 个符号链接` : ''}${skippedNote}。`,
+      text: `已导出 ${workspaces.length} 个工作区（${plan.counts.files} 个文件）到 ${resolvedTarget}（${written.bytes} 字节）${
+        exported.dereferencedLinks > 0 ? `；解引用 ${exported.dereferencedLinks} 个符号链接` : ''
+      }${exported.skippedLinks > 0 ? `；跳过 ${exported.skippedLinks} 个符号链接` : ''}${skippedNote}。`,
     }
   } catch (error) {
     if (error instanceof MoverError && error.code === ERROR_CODES.TASK_CANCELLED) throw error
@@ -412,296 +410,84 @@ export async function exportAllSessions(
   if (!targetPath) return errorResult(`缺少目标文件。${USAGE}`)
   const progress = progressContext(options)
   try {
+    const platform = deps.platform ?? process.platform
     const catalog = await loadCatalog({
       workspaceRegistry: deps.workspaceRegistry,
       sessionPersistence: deps.sessionPersistence,
       sessionQuery: deps.sessionQuery,
-      platform: deps.platform ?? process.platform,
+      platform,
       logger: deps.logger,
     })
-    const wanted = new Set(sessionIds)
     const allSessions = [
       ...catalog.workspaces.flatMap((workspace) => workspace.sessions),
       ...catalog.ungrouped,
     ]
-    // SQLite 会话（locationPath 缺失）不可通过 JSONL 导出；显式统计，避免静默丢弃。
-    const sessions = []
-    const nonJsonlSkipped = new Set()
-    for (const session of allSessions) {
-      if (wanted.size > 0 && !wanted.has(session.id)) continue
-      if (typeof session.locationPath === 'string') sessions.push(session)
-      else nonJsonlSkipped.add(session.id)
+    let registryList = []
+    try {
+      registryList = await deps.workspaceRegistry.list()
+    } catch {
+      registryList = []
     }
-    const nonJsonlMessage = (count) =>
-      `所选 ${count} 个对话采用非 JSONL 存储（如 SQLite），当前版本仅支持导出默认 JSONL 存储的对话。`
-
-    if (sessions.length === 0) {
-      if (nonJsonlSkipped.size > 0) return errorResult(nonJsonlMessage(nonJsonlSkipped.size))
-      return errorResult('没有可导出的对话。')
+    const workspacesInput = (Array.isArray(registryList) ? registryList : [])
+      .filter((item) => item && typeof item.path === 'string' && item.path.length > 0)
+      .map((item) => ({ path: item.path, title: item.title }))
+    const organization = await readHostOrganization(deps)
+    let exported
+    try {
+      exported = await collectExportClosure({
+        platform,
+        targetPlatform: deps.targetPlatform ?? platform,
+        dshVersion: deps.dshVersion ?? 'unknown',
+        machineName: resolveMachineName(options),
+        dshHome: typeof deps.dshHome === 'string' && deps.dshHome.length > 0 ? deps.dshHome : undefined,
+        sessions: allSessions,
+        wantedIds: sessionIds,
+        workspaces: workspacesInput,
+        pinnedSessionIds: organization.pinnedSessionIds,
+        archivedSessionIds: organization.archivedSessionIds,
+        includeFiles,
+        includeFork: options.includeFork !== false,
+        includeAttachments: options.attachments !== false,
+        preflight: options.preflight !== false,
+        strict: options.strict === true,
+        scanOptions: buildExportScanOptions(options),
+        scanWorkspaceFn: options.scanWorkspaceFn,
+        emit: (event) => progress.emit(event),
+        ensureActive: () => progress.ensureActive(),
+        debug: debugEnabled(),
+        extraWarnings: organization.warning ? [organization.warning] : [],
+      })
+    } catch (error) {
+      if (error && error.exportClosure === true) return errorResult(error.message)
+      throw error
     }
-    if (nonJsonlSkipped.size > 0 && options.strict === true) {
-      return errorResult(nonJsonlMessage(nonJsonlSkipped.size))
-    }
-
+    const { sessions, workspaces, manifest, plan, sourcePaths, extraEntries, attachments } = exported
     progress.ensureActive()
-    progress.emit({
-      stage: 'scan',
-      status: 'running',
-      done: 0,
-      total: sessions.length,
-      message: `已选中 ${sessions.length} 个对话`,
-    })
-
-    // FORK 连带（SPEC FR-14）：默认带上 fork 祖先与子代理后代，可用 --no-fork 关闭。
-    if (options.includeFork !== false) {
-      const byId = new Map(allSessions.map((session) => [session.id, session]))
-      const selected = new Set(sessions.map((session) => session.id))
-      const queue = [...sessions]
-      let added = 0
-      while (queue.length > 0) {
-        const current = queue.pop()
-        const parentId = current.parentSessionId
-        // rewind 的 parentSession 指向已归档作废的旧会话（DSH 0.3.0，ADR-0024）：
-        // 自动拉取会让它在目标机复活成未归档对话；仅用户显式勾选时才导出。
-        if (
-          current.origin !== 'rewind' &&
-          typeof parentId === 'string' &&
-          !selected.has(parentId)
-        ) {
-          const parent = byId.get(parentId)
-          if (parent && !selected.has(parentId)) {
-            if (typeof parent.locationPath === 'string') {
-              selected.add(parentId)
-              sessions.push(parent)
-              queue.push(parent)
-              added += 1
-            } else {
-              nonJsonlSkipped.add(parentId)
-            }
-          }
-        }
-        for (const candidate of allSessions) {
-          if (
-            candidate.parentSessionId === current.id &&
-            (candidate.origin === 'subagent' || candidate.origin === 'side') &&
-            !selected.has(candidate.id)
-          ) {
-            if (typeof candidate.locationPath === 'string') {
-              selected.add(candidate.id)
-              sessions.push(candidate)
-              queue.push(candidate)
-              added += 1
-            } else {
-              nonJsonlSkipped.add(candidate.id)
-            }
-          }
-        }
-      }
-      if (added > 0 && debugEnabled()) {
-        console.log('[dsh-pack-and-go] fork chain added', added, 'sessions')
-      }
+    if (exported.mode !== 'workspaces') {
+      progress.emit({ stage: 'pack-sessions', status: 'running', done: 0, total: 1 })
     }
-
-    if (nonJsonlSkipped.size > 0 && options.strict === true) {
-      return errorResult(nonJsonlMessage(nonJsonlSkipped.size))
+    if (exported.mode === 'sessions+workspaces' || exported.mode === 'workspaces') {
+      progress.ensureActive()
+      progress.emit({
+        stage: 'pack-workspaces',
+        status: 'running',
+        done: 0,
+        total: Math.max(1, plan.counts.files),
+        message: '打包工作区文件',
+      })
     }
-    const nonJsonlNote =
-      nonJsonlSkipped.size > 0
-        ? `；已跳过 ${nonJsonlSkipped.size} 个非 JSONL（SQLite）存储的对话`
-        : ''
-
-    const planSessions = sessions.map((session) => ({
-      packPath: `sessions/${session.id}/session.v4.jsonl.zstd`,
-      sizeBytes: session.sizeBytes,
-    }))
-    const sourcePaths = {}
-    for (const session of sessions) {
-      sourcePaths[`sessions/${session.id}/session.v4.jsonl.zstd`] = session.locationPath
-    }
-
-    const platform = deps.platform ?? process.platform
-    const workspaces = []
-    const workspaceKeyByCwd = new Map()
-    const scannedCwds = []
-    const extraEntries = []
-    // P1-4：工作区扫描失败逐条记录（不再只写日志），结果与 --strict 都据此处理。
-    const skippedWorkspaces = []
-    let dereferencedLinks = 0
-    let skippedLinks = 0
-    if (includeFiles) {
-      const seenCwds = new Set()
-      const scanOptions = {}
-      if (options.full === true) scanOptions.full = true
-      if (Array.isArray(options.excludedDirs) && options.excludedDirs.length > 0) {
-        scanOptions.excludedDirs = [...DEFAULT_EXCLUDED_DIRS, ...options.excludedDirs]
-      }
-      for (const session of sessions) {
-        progress.ensureActive()
-        const cwd = session.cwd
-        if (typeof cwd !== 'string' || cwd.length === 0 || seenCwds.has(cwd)) continue
-        seenCwds.add(cwd)
-        scannedCwds.push(cwd)
-        try {
-          const scan = await scanWorkspace(cwd, scanOptions)
-          dereferencedLinks += scan.entries.filter((entry) => entry.dereferenced === true).length
-          skippedLinks += scan.excluded.filter((entry) =>
-            String(entry.reason ?? '').startsWith('symlink-'),
-          ).length
-          const files = scan.entries
-            .filter((entry) => !entry.isDir)
-            .map((entry) => ({ relPath: entry.relPath, size: entry.size }))
-          const key = `ws-${workspaces.length + 1}`
-          workspaceKeyByCwd.set(cwd, key)
-          workspaces.push({
-            key,
-            title: basename(cwd) || cwd,
-            sourcePath: cwd,
-            sourcePlatform: platform,
-            fileCount: files.length,
-            sizeBytes:
-              typeof scan.totalBytes === 'number'
-                ? scan.totalBytes
-                : files.reduce((sum, file) => sum + (file.size ?? 0), 0),
-            root: `workspaces/${key}/files`,
-            files,
-          })
-          for (const file of files) {
-            sourcePaths[`workspaces/${key}/files/${file.relPath}`] = join(cwd, file.relPath)
-          }
-          // ADR-0016 B2：目录条目（含真实 mode），导入端据此恢复目录权限。
-          for (const directory of scan.entries.filter((entry) => entry.isDir === true)) {
-            extraEntries.push({
-              name: `workspaces/${key}/files/${directory.relPath}/`,
-              isDir: true,
-              mode: directory.mode,
-            })
-          }
-        } catch (scanError) {
-          const reason = scanError instanceof Error ? scanError.message : String(scanError)
-          skippedWorkspaces.push({ path: cwd, reason })
-          if (debugEnabled()) console.log('[dsh-pack-and-go] workspace scan skipped', cwd, reason)
-        }
-      }
-    }
-
-    progress.emit({
-      stage: 'scan',
-      status: 'running',
-      done: sessions.length,
-      total: sessions.length,
-      message: `扫描完成（${scannedCwds.length} 个工作区）`,
-    })
-    if (options.strict === true && skippedWorkspaces.length > 0) {
-      return errorResult(
-        `导出中止（--strict）：${skippedWorkspaces.length} 个工作区无法读取：${describeSkips(skippedWorkspaces)}`,
+    const resolvedTarget = await resolveExportTarget(targetPath, undefined)
+    if (debugEnabled()) {
+      console.log(
+        '[dsh-pack-and-go] export manifest',
+        'sessions',
+        sessions.length,
+        'workspaces',
+        workspaces.length,
+        'files',
+        plan.counts.files,
       )
     }
-    const attachments = []
-    if (options.attachments === true) {
-      const attachmentsRoot = join(resolveDshHome(deps), 'attachments', 'v1')
-      const seenAttachments = new Set()
-      for (const session of sessions) {
-        try {
-          const data = await readFile(session.locationPath)
-          for (const ref of extractAttachmentRefs(data)) {
-            if (seenAttachments.has(ref.attachmentId)) continue
-            seenAttachments.add(ref.attachmentId)
-            try {
-              if (ref.kind === 'image') {
-                const packPath = packAttachmentPath('image', ref.attachmentId)
-                const source = imageObjectPath(attachmentsRoot, ref.attachmentId)
-                await stat(source)
-                sourcePaths[packPath] = source
-                attachments.push({ id: ref.attachmentId, kind: 'image', path: packPath })
-              } else {
-                const packPath = packAttachmentPath('file-object', ref.attachmentId)
-                const source = fileObjectPath(attachmentsRoot, ref.attachmentId)
-                await stat(source)
-                sourcePaths[packPath] = source
-                attachments.push({ id: ref.attachmentId, kind: 'file', path: packPath })
-                if (typeof ref.name === 'string' && ref.name.length > 0) {
-                  const refPath = packAttachmentPath(
-                    'file-reference',
-                    ref.attachmentId,
-                    ref.name,
-                  )
-                  const refSource = fileReferencePath(
-                    attachmentsRoot,
-                    ref.attachmentId,
-                    ref.name,
-                  )
-                  await stat(refSource)
-                  sourcePaths[refPath] = refSource
-                }
-              }
-            } catch {
-              if (debugEnabled()) console.log('[dsh-pack-and-go] attachment missing', ref.attachmentId)
-            }
-          }
-        } catch {
-          // 会话不可读时跳过附件
-        }
-      }
-    }
-
-    const plan = planExport({
-      sessions: planSessions,
-      workspaces,
-      attachments: attachments.map((item) => ({ packPath: item.path, sizeBytes: 0 })),
-      includeFiles,
-    })
-    const manifestWorkspaces = workspaces.map(({ files, ...rest }) => rest)
-    const manifest = buildManifest({
-      platform,
-      dshVersion: deps.dshVersion ?? 'unknown',
-      machineName: resolveMachineName(options),
-      mode: includeFiles ? 'sessions+workspaces' : 'sessions',
-      sessions: sessions.map((session) => ({
-        id: session.id,
-        title: session.title,
-        cwd: session.cwd,
-        messageCount: session.eventCount ?? 0,
-        sizeBytes: session.sizeBytes,
-        path: `sessions/${session.id}/session.v4.jsonl.zstd`,
-        ...(typeof session.parentSessionId === 'string'
-          ? { parentSessionId: session.parentSessionId }
-          : {}),
-        ...(typeof session.origin === 'string' ? { origin: session.origin } : {}),
-        ...(typeof session.delegationDepth === 'number'
-          ? { delegationDepth: session.delegationDepth }
-          : {}),
-        ...(includeFiles && workspaceKeyByCwd.has(session.cwd)
-          ? { workspaceKey: workspaceKeyByCwd.get(session.cwd) }
-          : {}),
-      })),
-      workspaces: manifestWorkspaces,
-      attachments: attachments.map((item) => ({
-        id: item.id,
-        kind: item.kind,
-        sizeBytes: 0,
-        path: item.path,
-      })),
-    })
-
-    progress.ensureActive()
-    progress.emit({
-      stage: 'pack-sessions',
-      status: 'running',
-      done: 0,
-      total: Math.max(1, sessions.length),
-      message: `打包 ${sessions.length} 个对话`,
-    })
-    const resolvedTarget = await resolveExportTarget(targetPath, options.name)
-    console.log(
-      '[dsh-pack-and-go] export target',
-      resolvedTarget,
-      'sessions',
-      sessions.length,
-      'workspaces',
-      workspaces.length,
-      'files',
-      plan.counts.files,
-    )
     const written = await buildPackToFile({
       plan,
       sourcePaths,
@@ -710,28 +496,34 @@ export async function exportAllSessions(
       extraEntries,
       compress: options.compress !== false,
     })
+    progress.ensureActive()
+    progress.emit({ stage: 'verify', status: 'running', done: 0, total: 1, message: '校验导出包' })
+    const verifyBuffer = await readFile(resolvedTarget)
+    const verified = parseManifest(readZipEntry(verifyBuffer, 'manifest.json').data.toString('utf8'))
+    if (verified.sessions?.length !== sessions.length) {
+      throw new Error('导出包校验失败：manifest.sessions 数量不符')
+    }
+    progress.emit({ stage: 'verify', status: 'running', done: 1, total: 1, message: '校验完成' })
     if (debugEnabled()) console.log('[dsh-pack-and-go] export written', written.bytes, 'to', resolvedTarget)
     const fileNote = includeFiles
       ? `，含 ${workspaces.length} 个工作区（${plan.counts.files} 个文件）`
       : ''
     const skippedNote =
-      skippedWorkspaces.length > 0
-        ? `；${skippedWorkspaces.length} 个工作区无法读取已跳过：${describeSkips(skippedWorkspaces)}`
+      exported.skippedWorkspaces.length > 0
+        ? `；${exported.skippedWorkspaces.length} 个工作区无法读取已跳过：${describeSkips(exported.skippedWorkspaces)}`
         : ''
-    let preflightNote = ''
-    // ADR-0012：预检默认执行、不可关闭（调用方传 preflight:false 时才跳过）。
-    if (options.preflight !== false) {
-      let riskCount = 0
-      for (const cwd of scannedCwds) {
-        try {
-          const report = await preflightWorkspace(cwd)
-          riskCount += Array.isArray(report.risks) ? report.risks.length : 0
-        } catch {
-          // 预检失败不影响已完成的导出
-        }
-      }
-      preflightNote = `；预检 ${riskCount} 项`
-    }
+    const preflightNote =
+      options.preflight !== false ? `；预检 ${exported.preflightRiskCount} 项` : ''
+    const attachmentsNote =
+      options.attachments === false
+        ? '；已关闭附件导出'
+        : attachments.length > 0
+          ? `；含 ${attachments.length} 个附件`
+          : ''
+    const missingNote =
+      exported.missingAttachments.length > 0
+        ? `；已跳过缺失附件 ${exported.missingAttachments.length} 项`
+        : ''
     progress.emit({
       stage: 'done',
       status: 'success',
@@ -742,8 +534,8 @@ export async function exportAllSessions(
     return {
       kind: 'success',
       text: `已导出 ${sessions.length} 个对话${fileNote}到 ${resolvedTarget}（${written.bytes} 字节）${
-        dereferencedLinks > 0 ? `；解引用 ${dereferencedLinks} 个符号链接` : ''
-      }${skippedLinks > 0 ? `；跳过 ${skippedLinks} 个符号链接` : ''}${skippedNote}${nonJsonlNote}${preflightNote}`,
+        exported.dereferencedLinks > 0 ? `；解引用 ${exported.dereferencedLinks} 个符号链接` : ''
+      }${exported.skippedLinks > 0 ? `；跳过 ${exported.skippedLinks} 个符号链接` : ''}${skippedNote}${exported.nonJsonlNote}${preflightNote}${attachmentsNote}${missingNote}`,
     }
   } catch (error) {
     if (error instanceof MoverError && error.code === ERROR_CODES.TASK_CANCELLED) throw error
