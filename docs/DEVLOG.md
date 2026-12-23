@@ -393,3 +393,23 @@
 - `npm run check`；`docs/TEST-CASES.md` 专项机审（相对链接零死链、非「拟新增」`tests/.../*.mjs` 与 `scripts/.../*.mjs` 路径 100% 存在、既有+新增 ID 全覆盖且无重复、`### 3.1` 存在）；全量离线 `node --test --experimental-test-isolation=none "tests/unit/**/*.test.mjs" "tests/e2e/**/*.test.mjs" "tests/compat/**/*.test.mjs"`；`git diff --check` 与禁区 diff 为空、`git status -s` 干净。
 
 **状态**：Phase 2C 文档重构完成；`⏳ 待修订` 与 `🆕 待新增` 用例待 Phase 3 改测试转绿；未改 `src/`/`tests/`/`scripts/`，未 `git push`。
+
+---
+
+## 197 · 2026-12-23 · 修正 Phase 2C 验收检出的 TEST-CASES.md 权限解锁掩码、fork 预期与 NFR 锚点偏差
+
+**背景**：对 Phase 2C 提交（`1afbeb6`）执行逐行审计后，检出 5 处会影响 Phase 3 测试编写的细节偏差（§5.3 权限矩阵 POSIX 行误写 `0o666`、E-07 与 E-21 的 fork 双向连带口径冲突、`✅ 已就绪` 用例 `I-03`/`P-05d` 混入未实现的 `G-2`/`G-6` 断言、不存在的 `NFR-6.1/6.2/6.3` 编号与错位 `NFR-3`/`NFR-6.6` 锚点及 1 处临时口吻），在本收口提交中统一修正。
+
+**变更**
+- `docs/TEST-CASES.md`：
+  - §5.3 修正 `win32 / 未知源 → POSIX` × `覆盖已存在只读文件` 的写前解锁掩码为 `chmod 0o600`（与 `P-14` 及 `DESIGN §7.3` 一致，`0o666` 仅用于 Windows 目标清只读属性）；
+  - `E-07` 将不连带对照组改为无父子关系的独立会话 `u`，消除与 `E-21` / `ADR-0024`（`includeFork` 双向连带祖先与 `side`/`subagent` 后代）的矛盾；
+  - `I-03` 明确聚焦带 `workspaceKey:'ws-1'` 的新建目标目录场景（`_ungrouped` 归 `I-13` `⏳ 待修订`），`P-05d` 移除尚未实现的 `G-6` 新增计数器断言（由 `P-05b`/`P-05c`/`P-15` 验收），确保全部 `✅ 已就绪` 用例与现行 `0.4.0` 实测 100% 一致；
+  - 修正全部 `NFR` 规格锚点（删除不存在的 `NFR-6.1/6.2/6.3`，对齐 `SPEC v2.1` 真实编号 `NFR-1 / NFR-3 / NFR-5 / NFR-6 / NFR-6.5 / NFR-6.6`，同步更新 §5.1）；
+  - §6 将「本阶段未 `git push`」改为常青表述「当前未 `git push`」。
+- `docs/INDEX.md` / `docs/DEVLOG.md`：更新最近变更指针至 DEVLOG 197 并追加本条。
+
+**验证**
+- `npm run check`、`git diff --check` 与全量离线测试（`unit` + `e2e` + `compat`）全部通过。
+
+**状态**：Phase 2C 验收收口完成，文档四件套（Phase 1 + Phase 2A/2B/2C）全部闭环，工作区干净（未 `git push`）。

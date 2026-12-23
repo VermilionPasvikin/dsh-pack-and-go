@@ -7,7 +7,7 @@
 - 宿主兼容基线：DSH `0.3.0-rc.4`（17 个监控契约包基线 `0.3.0-rc.4.json`；本地 Windows 真实宿主全链路探针 + 三道完备性防线通过，[检出报告](compat/reports/detect-0.3.0-rc.4.md)；历史 `0.3.0-rc.1` [检出报告](compat/reports/detect-0.3.0-rc.1.md)/[修复记录](compat/reports/fix-0.3.0-rc.1.md) 保留）；`engines.dsh`: `>=0.2.0 <0.4.0`，`engines.node`: `^24.22.3 || >=26.13.1`。
 - 下一步：云端 `cross-platform` 双平台 `host-boot` 历史全绿记录为 `0.3.0-rc.1`（2026-12-14，run `49310527234`）；`0.3.0-rc.4` 仅本地 Windows 实测通过，待 push 后复验云端双平台与新版 `upstream-watch`（双检查）。用户执行 npm 发布与 `v0.4.0` tag 推送（步骤见 [RELEASE.md](RELEASE.md)）；`UPSTREAM-COMPAT` 已重构为双轨自更新手册（三道防线 + D0–D6 + R1–R6）；按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行例行巡检；Phase 2B `DESIGN.md` 全量重构与 Phase 2C `TEST-CASES.md` v2.1 重构均已完成（零歧义可证伪判据、等价公理/决策树/3×3 权限矩阵覆盖表与 `G-1~G-6` 派工单），下一步推进 Phase 3 `src/` 核心重构，按 `TEST-CASES.md §5.4` 逐项销账 `G-1~G-6`（交互/接力谱系见 `G-5`、跨平台权限矩阵见 `G-6`）。
 - 未决项：origin 缺历史 tag `v0.2.2`（本地有，不影响当前发布）。
-- 最近变更：见 [DEVLOG.md](DEVLOG.md) 196。
+- 最近变更：见 [DEVLOG.md](DEVLOG.md) 197。
 
 ## 活文档地图（Active Docs）
 
