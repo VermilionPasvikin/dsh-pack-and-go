@@ -21,6 +21,7 @@ import {
 import { buildManifest, buildPackToFile } from '../../src/core/export-pack.js'
 import { readZip } from '../../src/core/zip-reader.js'
 import { scanFrames } from '../../src/core/zstd-frames.js'
+import { sessionDir } from '../../src/core/paths.js'
 
 function makeSessionBytes(id = 's1', cwd = '/p') {
   const header = {
@@ -240,8 +241,12 @@ test('import：SQLite 托管会话默认跳过不写盘，overwrite 明确拒绝
     const fresh = await importPack(target.deps, pack2, targetRoot, {})
     assert.equal(fresh.kind, 'success')
     assert.match(fresh.text, /已导入 1 个对话/)
+    // G-2：未归组会话（s2 无 workspaceKey）统一落到 <targetRoot>/_ungrouped（临时口径，
+    // Commit 4 的 E-23 生效后 s2 因 cwd 命中已登记工作区会归组到该工作区目录）。
     assert.ok(
-      existsSync(join(sessionRoot, '--p--', 's2', 'session.v4.jsonl.zstd')),
+      existsSync(
+        join(sessionDir(sessionRoot, join(targetRoot, '_ungrouped'), 's2'), 'session.v4.jsonl.zstd'),
+      ),
       '全新会话应写入 JSONL',
     )
   } finally {
@@ -268,7 +273,11 @@ test('import 写回会话并保留可解析 header', async () => {
     assert.equal(result.kind, 'success')
     assert.match(result.text, /已导入 1 个对话/)
 
-    const imported = join(deps.dshHome, 'sessions', '--p--', 's1', 'session.v4.jsonl.zstd')
+    // G-2：未归组会话落到 <targetRoot>/_ungrouped（Commit 4 的 E-23 生效后改为工作区标题目录）。
+    const imported = join(
+      sessionDir(join(deps.dshHome, 'sessions'), join(targetRoot, '_ungrouped'), 's1'),
+      'session.v4.jsonl.zstd',
+    )
     const data = await readFile(imported)
     const frames = scanFrames(data)
     const header = JSON.parse(
@@ -278,7 +287,7 @@ test('import 写回会话并保留可解析 header', async () => {
         .slice(0, -1),
     )
     assert.equal(header.id, 's1')
-    assert.equal(header.cwd, '/p')
+    assert.equal(header.cwd, join(targetRoot, '_ungrouped'))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

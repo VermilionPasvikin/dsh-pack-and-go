@@ -34,6 +34,9 @@ import {
   scanFrames,
   scanSqliteRoutedSessionIds,
   resolveWorkspaceTitle,
+  writeWorkspaceStorageAtomic,
+  mergeImportedWorkspacesIntoStorage,
+  applyOrganizationStateToStorage,
 } from '../core/index.js'
 import { scanExistingSessionIds } from '../host/commands.js'
 
@@ -260,54 +263,21 @@ async function updateWorkspaceRegistry(home, manifest, pathMap, writtenSessions)
   }
 
   await copyFile(file, `${file}.bak-${Date.now()}`)
-  const tables = data.tables.workspaces
-  const global = data.global ?? (data.global = {})
-  const ids = Array.isArray(global.workspaceIds) ? global.workspaceIds : (global.workspaceIds = [])
-
-  const idByPathKey = new Map()
-  for (const key of Object.keys(tables)) {
-    const existingKey = await canonicalWorkspaceKey(tables[key]?.path)
-    if (existingKey !== null && !idByPathKey.has(existingKey)) {
-      idByPathKey.set(existingKey, key)
-    }
-  }
-
-  for (const workspace of manifest.workspaces) {
-    const targetPath = pathMap.byKey[workspace.key]
-    const targetPathKey = await canonicalWorkspaceKey(targetPath)
-    let id = targetPathKey === null ? undefined : idByPathKey.get(targetPathKey)
-    if (!id) {
-      // 与 Host 的 registerWorkspaces 规则一致（T13.5）。
-      const resolved = resolveWorkspaceTitle({
-        title: workspace.title,
-        targetPath,
-        existingPathKeys: Object.values(tables).map((entry) => entry.path),
-        existingTitles: Object.values(tables).map((entry) => entry.title),
-      })
-      id = randomUUID()
-      const now = new Date().toISOString()
-      tables[id] = {
-        path: targetPath,
-        title: resolved.title,
-        sessionIds: [],
-        createdAt: now,
-        updatedAt: now,
-      }
-      ids.push(id)
-      if (targetPathKey !== null) idByPathKey.set(targetPathKey, id)
-    }
-    const imported = writtenSessions
-      .filter((session) => {
-        const source = manifest.sessions.find((item) => item.id === session.id)
-        return source?.workspaceKey === workspace.key
-      })
-      .map((session) => session.targetId)
-    for (const sessionId of imported) {
-      if (!tables[id].sessionIds.includes(sessionId)) tables[id].sessionIds.push(sessionId)
-    }
-  }
-
-  await writeFile(file, JSON.stringify(data, null, 2))
+  const targets = (manifest.workspaces ?? []).map((workspace) => ({
+    workspaceKey: workspace.key,
+    path: pathMap.byKey[workspace.key],
+  }))
+  // 一次性原子写入：工作区成员 + global 置顶/归档互斥合并（G-3 / I-36）。
+  await writeWorkspaceStorageAtomic(home, async (current) => {
+    await mergeImportedWorkspacesIntoStorage(current, {
+      manifest,
+      targets,
+      written: writtenSessions,
+      platform: process.platform,
+    })
+    applyOrganizationStateToStorage(current, writtenSessions)
+    return current
+  })
   return true
 }
 

@@ -133,3 +133,60 @@ test('mapping 条目校验', () => {
     (error) => error instanceof ManifestError && error.code === ERROR_CODES.MANIFEST_INVALID,
   )
 })
+
+test('C-04：旧包缺可选字段通过；合法 pinned/archived/parentSessionId/origin 与未知字段通过', () => {
+  // 旧包：session 条目完全没有 pinned/archived/parentSessionId/origin，source 无 machineName。
+  const legacy = validManifest()
+  delete legacy.source.machineName
+  assert.equal(validateManifest(legacy), true)
+
+  // 新包：四个已知可选字段全部合法取值。
+  for (const flags of [
+    { pinned: true, archived: false },
+    { pinned: true, archived: true },
+    { pinned: false, archived: true },
+    { pinned: false, archived: false },
+  ]) {
+    for (const extra of [
+      { origin: 'subagent', parentSessionId: 'parent-1' },
+      { origin: 'side', parentSessionId: 'parent-1' },
+      { origin: 'rewind', parentSessionId: 'parent-1' },
+      { origin: undefined, parentSessionId: undefined },
+    ]) {
+      const manifest = validManifest()
+      Object.assign(manifest.sessions[0], flags)
+      if (extra.origin !== undefined) manifest.sessions[0].origin = extra.origin
+      if (extra.parentSessionId !== undefined) {
+        manifest.sessions[0].parentSessionId = extra.parentSessionId
+      }
+      assert.equal(validateManifest(manifest), true)
+    }
+  }
+
+  // 未知扩展字段（顶层 / source / session / workspace）不得被拒绝。
+  const extended = validManifest()
+  extended.futureTop = { a: 1 }
+  extended.source.futureSourceField = 'x'
+  extended.sessions[0].futureSessionField = ['ok']
+  extended.workspaces[0].futureWorkspaceField = { b: 2 }
+  assert.equal(validateManifest(extended), true)
+})
+
+test('C-04：已知可选字段类型/枚举非法抛 E_MANIFEST_INVALID', () => {
+  const badCases = [
+    { pinned: 'yes' },
+    { pinned: 1 },
+    { archived: 'true' },
+    { archived: 0 },
+    { parentSessionId: '' },
+    { parentSessionId: 42 },
+    { origin: 'bogus' },
+    { origin: '' },
+    { origin: 'fork' },
+  ]
+  for (const bad of badCases) {
+    const manifest = validManifest()
+    Object.assign(manifest.sessions[0], bad)
+    expectCode(() => validateManifest(manifest), ERROR_CODES.MANIFEST_INVALID)
+  }
+})

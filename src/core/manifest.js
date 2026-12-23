@@ -132,6 +132,22 @@ function validateSession(session, index) {
   if (session.workspaceKey !== undefined && typeof session.workspaceKey !== 'string') {
     fail(`${at}.workspaceKey`, '必须是字符串（未归组时省略）')
   }
+  // 已知可选字段（SPEC §5.2.1）：缺省合法；类型/枚举必须精确，未知额外字段继续容忍。
+  if (session.pinned !== undefined && typeof session.pinned !== 'boolean') {
+    fail(`${at}.pinned`, '必须是布尔值（缺省时按 false 处理）')
+  }
+  if (session.archived !== undefined && typeof session.archived !== 'boolean') {
+    fail(`${at}.archived`, '必须是布尔值（缺省时按 false 处理）')
+  }
+  if (session.parentSessionId !== undefined && !isNonEmptyString(session.parentSessionId)) {
+    fail(`${at}.parentSessionId`, '必须是非空字符串（缺省时省略）')
+  }
+  if (
+    session.origin !== undefined &&
+    !['subagent', 'side', 'rewind'].includes(session.origin)
+  ) {
+    fail(`${at}.origin`, '必须是 subagent / side / rewind 之一（缺省时省略）')
+  }
   if (!isNonNegativeInt(session.messageCount)) {
     fail(`${at}.messageCount`, '必须是非负整数')
   }

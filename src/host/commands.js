@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { access, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { appendFileSync, existsSync, readdirSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import zlib from 'node:zlib'
 
 import {
@@ -34,11 +34,15 @@ import {
   planImportTargets,
   preflightWorkspace,
   readZipEntry,
+  resolveWorkspaceTitle,
   restoreAttachments,
   safeDirName,
   scanFrames,
   scanSqliteRoutedSessionIds,
   scanWorkspace,
+  writeWorkspaceStorageAtomic,
+  mergeImportedWorkspacesIntoStorage,
+  applyOrganizationStateToStorage,
 } from '../core/index.js'
 import { ERROR_CODES, MoverError } from '../core/errors.js'
 import { createProgressEvent } from '../core/progress.js'
@@ -851,24 +855,28 @@ export async function inspectPack(deps, packPath, targetRoot) {
     } catch {
       // 目标 home 不可读时冲突视为空
     }
-    let registeredPathKeys = new Set()
+    let registryWorkspaces = []
     try {
-      registeredPathKeys = new Set(
-        deps.workspaceRegistry.list().map((workspace) => normalizePathKey(workspace.path)),
-      )
+      registryWorkspaces =
+        typeof deps.workspaceRegistry?.list === 'function' ? deps.workspaceRegistry.list() : []
+      if (!Array.isArray(registryWorkspaces)) registryWorkspaces = []
     } catch {
       // 同上
     }
+    const registeredPathKeys = new Set(
+      registryWorkspaces.map((workspace) => normalizePathKey(workspace.path)),
+    )
 
     const target =
       typeof targetRoot === 'string' && targetRoot.trim().length > 0
         ? targetRoot.trim()
         : undefined
+    const resolvedTarget = target !== undefined ? resolve(target) : undefined
     // ADR-0019 / ADR-0022：预览与导入同源——目标路径与冲突都由 planImportTargets 计算。
     const previewPlan = target
       ? planImportTargets({
           manifest,
-          targetRoot: target,
+          targetRoot: resolvedTarget,
           platform,
           registeredPathKeys: [...registeredPathKeys],
           exists: (candidate) => existsSync(candidate),
@@ -881,6 +889,38 @@ export async function inspectPack(deps, packPath, targetRoot) {
           },
         })
       : null
+    // 预览同屏展示「侧栏标题 → 物理目录」（I-39）：标题按共享规则 resolveWorkspaceTitle
+    // 消歧，并累加本次已分配的标题，避免与既有工作区或前序预览项重名。
+    const previewTargets = []
+    {
+      const existingPathKeys = registryWorkspaces
+        .map((workspace) => workspace?.path)
+        .filter((value) => typeof value === 'string')
+      const existingTitles = new Set(
+        registryWorkspaces
+          .map((workspace) => workspace?.title)
+          .filter((value) => typeof value === 'string'),
+      )
+      for (const entry of previewPlan?.targets ?? []) {
+        const absolutePath = resolvedTarget !== undefined ? resolve(resolvedTarget, entry.path) : entry.path
+        let sidebarTitle = entry.title
+        if (resolvedTarget !== undefined) {
+          const resolved = resolveWorkspaceTitle({
+            title: entry.title,
+            targetPath: absolutePath,
+            existingPathKeys,
+            existingTitles,
+          })
+          sidebarTitle = resolved.title
+          existingPathKeys.push(absolutePath)
+          existingTitles.add(sidebarTitle)
+        }
+        previewTargets.push({ ...entry, path: absolutePath, sidebarTitle })
+      }
+    }
+    const ungroupedCount = manifest.sessions.filter(
+      (session) => session.workspaceKey === undefined,
+    ).length
     const targetsByKey = new Map(
       (previewPlan?.targets ?? []).map((item) => [item.workspaceKey, item]),
     )
@@ -892,7 +932,8 @@ export async function inspectPack(deps, packPath, targetRoot) {
       if (currentCwd === undefined && !sqliteManaged) continue
       const targetEntry =
         session.workspaceKey !== undefined ? targetsByKey.get(session.workspaceKey) : undefined
-      const targetCwd = targetEntry?.path
+      const targetCwd =
+        session.workspaceKey !== undefined ? targetEntry?.path : previewPlan?.ungroupedPath
       const migrate =
         typeof currentCwd === 'string' &&
         typeof targetCwd === 'string' &&
@@ -951,7 +992,15 @@ export async function inspectPack(deps, packPath, targetRoot) {
         workspaces: manifest.workspaces.length,
         attachments: manifest.attachments.length,
         targetRoot: target ?? null,
-        previewTargets: previewPlan?.targets ?? [],
+        previewTargets,
+        ...(resolvedTarget !== undefined && ungroupedCount > 0
+          ? {
+              ungroupedTarget: {
+                count: ungroupedCount,
+                path: resolve(resolvedTarget, '_ungrouped'),
+              },
+            }
+          : {}),
         conflicts: {
           sessions: sessionConflicts.length,
           workspaces: workspaceConflicts.length,
@@ -1192,21 +1241,11 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
     let attached = 0
     for (const written of sessions.written) {
       const source = manifest.sessions.find((item) => item.id === written.id)
-      let entity =
+      // 仅按包内 workspaceKey 挂接；未归组会话绝不按 cwd 反查已有工作区（I-13 / I-34）。
+      const entity =
         source?.workspaceKey !== undefined
           ? entityByKey.get(source.workspaceKey)
           : undefined
-      if (!entity) {
-        let canonicalCwd = written.cwd ?? source?.cwd
-        if (typeof canonicalCwd === 'string' && canonicalCwd.length > 0) {
-          try {
-            canonicalCwd = await realpath(canonicalCwd)
-          } catch {
-            // 无法 realpath 时保留原值
-          }
-          entity = workspaceByPath.get(normalizePathKey(canonicalCwd))
-        }
-      }
       if (entity && typeof entity.attachSession === 'function') {
         try {
           await entity.attachSession(written.targetId)
@@ -1214,6 +1253,51 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
         } catch (attachError) {
           console.error('[dsh-pack-and-go] attach failed', written.targetId, attachError)
         }
+      }
+    }
+
+    // 组织状态（置顶 / 归档）互斥同步：仅本次实际写入集 W（G-3 / I-36）。
+    const organizationWritten = sessions.written.filter(
+      (written) => written.action === 'import' || written.action === 'overwrite',
+    )
+    const registry = deps.workspaceRegistry
+    const liveOrganizationReady =
+      typeof registry?.archiveSession === 'function' &&
+      typeof registry?.unarchiveSession === 'function' &&
+      typeof registry?.pinSession === 'function' &&
+      typeof registry?.unpinSession === 'function'
+    if (liveOrganizationReady && organizationWritten.length > 0) {
+      for (const written of organizationWritten) {
+        const archived = written.archived === true
+        const pinned = archived ? false : written.pinned === true
+        try {
+          if (archived) await registry.archiveSession(written.targetId)
+          else await registry.unarchiveSession(written.targetId)
+          if (pinned) await registry.pinSession(written.targetId)
+          else await registry.unpinSession(written.targetId)
+        } catch (stateError) {
+          console.error('[dsh-pack-and-go] organization state sync failed', written.targetId, stateError)
+        }
+      }
+    } else {
+      // 轻量测试桩 / 实时服务未接管：直接原子更新目标 workspace.json 的两个集合与成员。
+      const dshHome = resolveDshHome(deps)
+      try {
+        const storageExists = existsSync(join(dshHome, 'storages', 'workspace.json'))
+        if (storageExists) {
+          await writeWorkspaceStorageAtomic(dshHome, async (data) => {
+            await mergeImportedWorkspacesIntoStorage(data, {
+              manifest,
+              targets: applied.targets,
+              written: sessions.written,
+              platform,
+            })
+            applyOrganizationStateToStorage(data, organizationWritten)
+            return data
+          })
+        }
+      } catch (stateError) {
+        console.error('[dsh-pack-and-go] workspace.json organization sync failed', stateError)
       }
     }
 
@@ -1349,7 +1433,11 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
         emptyWorkspaceCount > 0 ? `（其中 ${emptyWorkspaceCount} 个暂无对话）` : ''
       }，归组 ${attached} 个对话${
         ungroupedCount > 0 ? `（其中 ${ungroupedCount} 个未归组）` : ''
-      }。${fileWarnings.length > 0 ? `\n${fileWarnings.join('\n')}` : ''}${
+      }。${
+        ungroupedCount > 0
+          ? `\n未归入工作区 → ${resolve(root, '_ungrouped')}（${ungroupedCount} 个对话，不创建侧栏工作区）`
+          : ''
+      }${fileWarnings.length > 0 ? `\n${fileWarnings.join('\n')}` : ''}${
         mappings.length > 0 ? `工作区映射：\n${mappings.join('\n')}\n` : ''
       }${
         migratedLines.length > 0

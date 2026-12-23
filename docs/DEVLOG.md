@@ -453,3 +453,25 @@
 - `npm run check` 通过；`tests/unit/workspaces.test.mjs` 33 tests（15 pass / 18 skip，均为 win32 平台跳过）、`tests/unit/commands.test.mjs` 与 `tests/e2e/cli.test.mjs` 合跑 `53 pass / 0 fail / 20 skipped`。POSIX-only 断言未在本机真实 Linux/Darwin 上运行（本机无 WSL/Docker），由 CI 双平台复核。
 
 **状态**：Commit 2 完成，`G-6` 关闭；未 `git push`。
+
+## 200 · 2026-12-23 · 实现未分组 _ungrouped 隔离、父子增量接力与置顶归档互斥原子合并
+
+**背景**：Phase 3 Commit 3，销账 `G-2` + `G-3` 导入侧 + `G-5` 导入规划层（未归组会话被 cwd 反查吞并进工作区、`_ungrouped` 目录碰撞、`fileCount:0` 仅归组工作区被清空、缺失父会话未降级、置顶/归档被逐条写入相互覆盖）。
+
+**变更**
+- `src/core/manifest.js`：`validateSession` 补齐已知可选字段校验（`pinned`/`archived` 必须 boolean，`parentSessionId` 非空字符串，`origin ∈ {subagent, side, rewind}`），缺省与未知扩展字段继续容忍。
+- `src/core/plan-import.js`：
+  - `planImportTargets` 在存在无 `workspaceKey` 会话时先把 `<targetRoot>/_ungrouped` 预置进 `reserved`，并返回 `ungroupedPath`；用户工作区标题恰为 `_ungrouped` 时自动顺延为 `_ungrouped (1)`（`rename`）。
+  - `planImport` 将无 `workspaceKey` 会话映射到 `<_ungroupedPath>`（旧调用方不传 `targetRoot`/`ungroupedPath` 时保持 `undefined` 兼容）并标 `isUngrouped: true`。
+  - 谱系收敛四分支：rewind 放行；父在包内且本次写入放行；父已在目标 `existingIds` 放行；其余降级 `skip + reason:'missing-parent'` 并输出中文告警（结果含 `warnings`），循环收敛并修正 `summary.sessions`。
+- 新增 `src/core/workspace-state.js`（`src/core/index.js` 导出）：`normalizeSessionOrganizationFlags`（归档优先互斥）、`mergeSessionOrganizationState`（仅更新实际写入集 `W`，无关与 skip 会话成员关系 100% 不变）、`readWorkspaceStorage`、`writeWorkspaceStorageAtomic`（同目录 `.tmp-<pid>-<uuid>` + `rename`，异常清理残留）、`mergeImportedWorkspacesIntoStorage`、`applyOrganizationStateToStorage`。
+- `src/core/import-pack.js`：`applyImport` 传 `targetRoot: resolve(targetRoot)`；幂等创建 `_ungrouped`；`fileCount === 0` 的仅归组工作区只 `mkdir`，不清空/覆盖/备份既有文件（`I-35`）；`importSessionsToDisk` 为写入项附带规范化 `{ pinned, archived, workspaceKey }`。
+- `src/host/commands.js`：`importPack` 移除未分组会话按 `canonicalCwd` 反查 `workspaceByPath` 的旧挂接兜底；对本次写入集同步置顶/归档（互斥）到实时 registry 或 `workspace.json` 原子写入；`inspectPack` 预览按 `resolveWorkspaceTitle` 生成 `sidebarTitle` 与绝对 `path`，顶层输出 `ungroupedTarget: { count, path }`；成功摘要追加 `未归入工作区 → <targetRoot>/_ungrouped（N 个对话，不创建侧栏工作区）`。
+- `src/cli/index.js`：`cmdImport` 改用 `writeWorkspaceStorageAtomic` 一次性更新 `tables.workspaces`（仅 `manifest.workspaces`，绝不含 `_ungrouped`）、`global.workspaceIds` 与互斥合并后的置顶/归档集合。
+- 测试：`tests/unit/manifest.test.mjs`（`C-04` 已知可选字段合法/非法/未知字段容忍）、`tests/unit/plan-import.test.mjs`（`I-13`/`I-14` 四分支/`I-34`）、`tests/unit/import-pack.test.mjs`（`I-13`/`I-35` 等）、`tests/unit/register.test.mjs`（Host `I-36`）、`tests/e2e/cli.test.mjs`（`I-36` Host 与 CLI 逐项一致、零 `.tmp-*` 残留）。
+
+**验证**
+- `npm run check` 通过（89 个 JS/MJS 语法通过，0.4.0 / SPEC v2.1 / DSH 0.3.0-rc.4，93 个文档链接有效）。
+- 全量离线测试 `408 tests / 385 pass / 0 fail / 23 skipped`。
+
+**状态**：Commit 3 完成，`G-2` 关闭、`G-3` 导入侧与 `G-5` 导入规划层完成；未 `git push`。

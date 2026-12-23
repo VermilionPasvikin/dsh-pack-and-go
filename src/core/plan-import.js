@@ -65,6 +65,13 @@ function normalizePath(value) {
 export function planImport(input) {
   const { manifest, pathMap } = input
   const existingCwdById = input.existingCwdById ?? new Map()
+  // 未归组会话（无 workspaceKey）统一落到 <targetRoot>/_ungrouped（G-2）。
+  // 底层旧调用方既不传 targetRoot 也不给 pathMap.ungroupedPath 时保持 undefined 兼容。
+  const ungroupedPath =
+    input.pathMap?.ungroupedPath ??
+    (typeof input.targetRoot === 'string' && input.targetRoot.trim().length > 0
+      ? join(input.targetRoot, '_ungrouped')
+      : undefined)
   if (manifest === null || typeof manifest !== 'object') {
     throw planImportError('缺少 manifest')
   }
@@ -106,6 +113,7 @@ export function planImport(input) {
   const sessions = []
   for (const session of manifest.sessions ?? []) {
     let targetCwd
+    let isUngrouped = false
     if (session.workspaceKey !== undefined) {
       targetCwd = pathMap.byKey[session.workspaceKey]
       if (typeof targetCwd !== 'string' || targetCwd.length === 0) {
@@ -114,6 +122,9 @@ export function planImport(input) {
           { id: session.id, workspaceKey: session.workspaceKey },
         )
       }
+    } else if (ungroupedPath !== undefined) {
+      targetCwd = ungroupedPath
+      isUngrouped = true
     }
     let action = existingIds.has(session.id) ? policy.session : 'import'
     let migrateFrom
@@ -137,25 +148,43 @@ export function planImport(input) {
       title: session.title,
       workspaceKey: session.workspaceKey,
       targetCwd,
+      ...(isUngrouped ? { isUngrouped: true } : {}),
       ...(migrateFrom !== undefined ? { migrateFrom } : {}),
       action,
     })
   }
 
-  // fork 链：父会话被跳过时，子会话强制跳过（保持链完整）。
+  // 谱系收敛（I-14）：只有「非 rewind 子会话且父既不在本次写入集、也不在目标既有会话中」
+  // 才降级为 missing-parent；父在包内被 skip 但目标已存在（existingIds）时仍放行，
+  // 让子会话挂接到目标既有父会话。
   const actionById = new Map(sessions.map((session) => [session.id, session.action]))
+  const sourceById = new Map((manifest.sessions ?? []).map((item) => [item.id, item]))
+  const warnings = []
   let changed = true
   while (changed) {
     changed = false
     for (const session of sessions) {
       if (session.action === 'skip') continue
-      const source = (manifest.sessions ?? []).find((item) => item.id === session.id)
+      const source = sourceById.get(session.id)
       const parentId = source?.parentSessionId
-      if (typeof parentId === 'string' && actionById.get(parentId) === 'skip') {
-        session.action = 'skip'
-        actionById.set(session.id, 'skip')
-        changed = true
-      }
+      if (typeof parentId !== 'string' || parentId.trim().length === 0) continue
+      // ① rewind 子会话：父缺失也放行，绝不复活父。
+      if (source?.origin === 'rewind') continue
+      const parent = sourceById.get(parentId)
+      const parentAction = actionById.get(parentId)
+      // ② 父在包内且会被本次写入。
+      if (parent && (parentAction === 'import' || parentAction === 'overwrite')) continue
+      // ③ 父在目标已存在（含包内父被 skip 或父未打入本次增量包）。
+      if (existingIds.has(parentId)) continue
+      // ④ 其余：父既不在写入集也不在目标 → 降级。
+      session.action = 'skip'
+      session.reason = 'missing-parent'
+      actionById.set(session.id, 'skip')
+      changed = true
+      const label = typeof session.title === 'string' && session.title.length > 0
+        ? `「${session.title}」(${session.id})`
+        : session.id
+      warnings.push(`子对话 ${label} 缺少父对话 ${parentId}，已跳过导入（missing-parent）。`)
     }
   }
 
@@ -178,7 +207,7 @@ export function planImport(input) {
     if (workspace.action in summary.workspaces) summary.workspaces[workspace.action] += 1
   }
 
-  return { sessions, workspaces, conversions, summary }
+  return { sessions, workspaces, conversions, warnings, summary }
 }
 
 /**
@@ -236,6 +265,13 @@ export function planImportTargets(input) {
   const targets = []
   const conflicts = []
   const byKey = {}
+  // 未归组会话会落入 `<targetRoot>/_ungrouped`（不登记为工作区）；必须先把该路径
+  // 计入 reserved，用户标题恰为 "_ungrouped" 的工作区才会顺延为 "_ungrouped (1)"（I-34）。
+  const hasUngrouped = (manifest.sessions ?? []).some(
+    (session) => session && session.workspaceKey === undefined,
+  )
+  const ungroupedPath = hasUngrouped ? join(input.targetRoot, '_ungrouped') : undefined
+  if (ungroupedPath !== undefined) reserved.add(normalizePath(ungroupedPath))
 
   for (const workspace of manifest.workspaces ?? []) {
     const basePath = join(input.targetRoot, safeDirName(workspace.title, platform))
@@ -293,5 +329,10 @@ export function planImportTargets(input) {
     }
   }
 
-  return { targets, byKey, conflicts }
+  return {
+    targets,
+    byKey,
+    conflicts,
+    ...(ungroupedPath !== undefined ? { ungroupedPath } : {}),
+  }
 }

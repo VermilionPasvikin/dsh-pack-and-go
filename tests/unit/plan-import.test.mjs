@@ -72,8 +72,9 @@ test('覆盖：cwd 不同走迁移覆盖，cwd 相同原地恢复', () => {
   assert.equal(inPlace.sessions[0].migrateFrom, undefined)
 })
 
-test('无冲突：全部导入/创建，未归组会话无 cwd', () => {
-  const plan = planImport({ manifest: makeManifest(), pathMap })
+test('I-13：未归组会话映射到 <targetRoot>/_ungrouped；未传 targetRoot 时保持兼容 undefined', () => {
+  const targetRoot = join('/dest', 'target')
+  const plan = planImport({ manifest: makeManifest(), pathMap, targetRoot })
   assert.deepEqual(
     plan.sessions.map((s) => s.action),
     ['import', 'import', 'import'],
@@ -83,9 +84,21 @@ test('无冲突：全部导入/创建，未归组会话无 cwd', () => {
     ['create'],
   )
   assert.equal(plan.sessions[0].targetCwd, '/dest/proj')
-  assert.equal(plan.sessions[2].targetCwd, undefined)
+  assert.equal(plan.sessions[2].targetCwd, join(targetRoot, '_ungrouped'))
+  assert.equal(plan.sessions[2].isUngrouped, true)
+  assert.equal(plan.sessions[0].isUngrouped, undefined)
   assert.equal(plan.summary.sessions.import, 3)
   assert.equal(plan.summary.workspaces.create, 1)
+  // 旧调用方兼容：不传 targetRoot 且 pathMap 无 ungroupedPath → undefined。
+  const legacy = planImport({ manifest: makeManifest(), pathMap })
+  assert.equal(legacy.sessions[2].targetCwd, undefined)
+  assert.equal(legacy.sessions[2].isUngrouped, undefined)
+  // pathMap.ungroupedPath 优先。
+  const explicit = planImport({
+    manifest: makeManifest(),
+    pathMap: { ...pathMap, ungroupedPath: '/dest/custom-ungrouped' },
+  })
+  assert.equal(explicit.sessions[2].targetCwd, '/dest/custom-ungrouped')
 })
 
 test('会话 id 已存在时默认跳过', () => {
@@ -282,4 +295,130 @@ test('planImportTargets：缺少 targetRoot 报错', () => {
 
 test('WORKSPACE_TARGET_ACTIONS 常量', () => {
   assert.deepEqual(WORKSPACE_TARGET_ACTIONS, ['create', 'reuse', 'rename'])
+})
+
+function lineageManifest(sessions) {
+  return {
+    schemaVersion: 2,
+    createdAt: '2026-11-10T15:30:00+08:00',
+    source: { platform: 'win32', dshVersion: '0.2.1-rc.5', sessionFormat: 4 },
+    mode: 'sessions',
+    sessions,
+    attachments: [],
+    workspaces: [],
+  }
+}
+
+function lineageSession(id, extra = {}) {
+  return { id, title: `t-${id}`, messageCount: 1, sizeBytes: 10, path: `sessions/${id}`, ...extra }
+}
+
+test('I-14 ①：rewind 子会话父缺失仍放行导入，且不复活旧父', () => {
+  const manifest = lineageManifest([
+    lineageSession('c-rewind', { parentSessionId: 'p-gone', origin: 'rewind' }),
+  ])
+  const plan = planImport({ manifest, pathMap: { byKey: {} } })
+  assert.equal(plan.sessions[0].action, 'import')
+  assert.equal(plan.sessions[0].reason, undefined)
+  assert.equal(plan.sessions.some((s) => s.id === 'p-gone'), false)
+  assert.deepEqual(plan.warnings, [])
+})
+
+test('I-14 ②：父在包内且被写入（import / overwrite）→ 子放行并解析到目标目录', () => {
+  for (const policy of ['skip', 'overwrite']) {
+    const manifest = lineageManifest([
+      lineageSession('p1', { origin: 'subagent' }),
+      lineageSession('c1', { parentSessionId: 'p1', origin: 'side' }),
+    ])
+    const plan = planImport({
+      manifest,
+      pathMap: { byKey: {} },
+      existingSessionIds: policy === 'overwrite' ? ['p1'] : [],
+      policy: { session: policy },
+    })
+    assert.equal(plan.sessions[0].action, policy === 'overwrite' ? 'overwrite' : 'import')
+    assert.equal(plan.sessions[1].action, 'import')
+    assert.deepEqual(plan.warnings, [])
+  }
+})
+
+test('I-14 ③：父在目标已存在（包内父被判 skip，或父未打入本次增量包）→ 子放行', () => {
+  // (a) 父在包内，但目标已存在 → 父 skip，子在目标既有父上继续。
+  const manifestA = lineageManifest([
+    lineageSession('p1'),
+    lineageSession('c1', { parentSessionId: 'p1', origin: 'subagent' }),
+  ])
+  const planA = planImport({
+    manifest: manifestA,
+    pathMap: { byKey: {} },
+    existingSessionIds: ['p1'],
+  })
+  assert.equal(planA.sessions[0].action, 'skip')
+  assert.equal(planA.sessions[1].action, 'import')
+  assert.equal(planA.sessions[1].reason, undefined)
+  assert.deepEqual(planA.warnings, [])
+
+  // (b) 增量包只带子会话：父未打入包，但目标已存在 → 放行。
+  const manifestB = lineageManifest([
+    lineageSession('c1', { parentSessionId: 'p-local', origin: 'side' }),
+  ])
+  const planB = planImport({
+    manifest: manifestB,
+    pathMap: { byKey: {} },
+    existingSessionIds: ['p-local'],
+  })
+  assert.equal(planB.sessions[0].action, 'import')
+  assert.deepEqual(planB.warnings, [])
+})
+
+test('I-14 ④：父既不在写入集也不在目标 → 子降级 skip(missing-parent)，计数与告警同步', () => {
+  const manifest = lineageManifest([
+    lineageSession('c-orphan', { parentSessionId: 'p-missing', origin: 'subagent' }),
+    lineageSession('c-normal'),
+    lineageSession('c-side', { parentSessionId: 'c-orphan', origin: 'side' }),
+  ])
+  const plan = planImport({
+    manifest,
+    pathMap: { byKey: {} },
+    targetRoot: '/dest/target',
+  })
+  const orphan = plan.sessions.find((s) => s.id === 'c-orphan')
+  assert.equal(orphan.action, 'skip')
+  assert.equal(orphan.reason, 'missing-parent')
+  assert.equal(plan.sessions.find((s) => s.id === 'c-side').action, 'skip')
+  assert.equal(plan.sessions.find((s) => s.id === 'c-normal').action, 'import')
+  assert.equal(plan.summary.sessions.skip, 2)
+  assert.equal(plan.summary.sessions.import, 1)
+  assert.ok(Array.isArray(plan.warnings))
+  assert.equal(plan.warnings.length, 2)
+  assert.ok(plan.warnings.every((line) => typeof line === 'string' && line.length > 0))
+  assert.ok(plan.warnings.some((line) => line.includes('p-missing')))
+})
+
+test('I-34：有未归组会话时 _ungrouped 预先占用，用户标题恰为 "_ungrouped" 顺延为 "_ungrouped (1)"', () => {
+  const manifest = makeWorkspaceManifest(['_ungrouped'])
+  manifest.sessions.push(lineageSession('loose'))
+  const result = planImportTargets({
+    manifest,
+    targetRoot: TARGET_ROOT,
+    platform: 'win32',
+    exists: () => false,
+  })
+  assert.equal(result.targets[0].path, join(TARGET_ROOT, '_ungrouped (1)'))
+  assert.equal(result.targets[0].action, 'rename')
+  assert.equal(result.targets[0].reason, 'already-allocated-in-this-import')
+  assert.equal(result.targets[0].basePath, join(TARGET_ROOT, '_ungrouped'))
+  assert.equal(result.ungroupedPath, join(TARGET_ROOT, '_ungrouped'))
+  assert.equal(result.conflicts.length, 1)
+  assert.equal(result.conflicts[0].kind, 'renamed')
+
+  // 没有未归组会话时不预留 _ungrouped，标题 "_ungrouped" 可用原路径，且无 ungroupedPath。
+  const noLoose = planImportTargets({
+    manifest: makeWorkspaceManifest(['_ungrouped']),
+    targetRoot: TARGET_ROOT,
+    platform: 'win32',
+    exists: () => false,
+  })
+  assert.equal(noLoose.targets[0].path, join(TARGET_ROOT, '_ungrouped'))
+  assert.equal(noLoose.ungroupedPath, undefined)
 })

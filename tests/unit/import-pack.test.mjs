@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import zlib from 'node:zlib'
 import { existsSync } from 'node:fs'
- import { mkdtemp, rm, readFile, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, mkdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { applyImport, importSessionsToDisk } from '../../src/core/import-pack.js'
 import { createZip } from '../../src/core/zip-writer.js'
@@ -1032,6 +1032,280 @@ test('P-10：workspace-root/change 跨平台与同平台换目录剥离 host，�
     })
     assert.equal(native.written[0].cwdEventsRewritten, undefined)
     assert.equal(Buffer.compare(await readFile(native.written[0].path), nativeBytes), 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- Commit 3（G-2 / G-5）：I-13 / I-34 / I-35 ----
+
+function readHeaderOf(buffer) {
+  const frames = scanFrames(buffer)
+  return JSON.parse(
+    zlib
+      .zstdDecompressSync(buffer.subarray(frames[0].start, frames[0].end))
+      .toString('utf8')
+      .slice(0, -1),
+  )
+}
+
+test('I-13：未分组会话落到 <targetRoot>/_ungrouped（绝对 cwd），不进入任何工作区目录', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-i13-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = resolve(dir, 'target')
+    // 包只含无 workspaceKey 的会话，源 cwd 是源平台绝对路径。
+    const result = await applyImport({
+      buffer: makePackNoWorkspace(makeSessionBytes({ cwd: 'F:\\src\\loose' })),
+      sessionRoot,
+      targetRoot: dir + '/target',
+      platform: 'win32',
+    })
+    assert.equal(result.written.length, 1)
+    const written = result.written[0]
+    assert.equal(written.cwd, resolve(targetRoot, '_ungrouped'))
+    assert.equal(isAbsolute(written.cwd), true)
+    assert.ok(
+      written.path.startsWith(join(sessionDir(sessionRoot, resolve(targetRoot, '_ungrouped'), 's1'))),
+      written.path,
+    )
+    const dirStat = await stat(resolve(targetRoot, '_ungrouped'))
+    assert.equal(dirStat.isDirectory(), true)
+    const header = readHeaderOf(await readFile(written.path))
+    assert.equal(header.cwd, resolve(targetRoot, '_ungrouped'))
+    // 未归组不产生任何工作区目标。
+    assert.deepEqual(result.targets, [])
+    // 后续登记其它工作区不会被旧兜底吞并：未分组会话目录与其它工作区目录完全隔离。
+    const manifest = result.manifest
+    assert.equal(manifest.sessions[0].workspaceKey, undefined)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('I-13：有工作区时未分组会话仍落在 _ungrouped 而非工作区目录', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-i13-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = join(dir, 'target')
+    const bytes = makeSessionBytes({ id: 's_loose', cwd: 'F:\\proj' })
+    const manifest = {
+      schemaVersion: 2,
+      createdAt: '2026-11-10T15:30:00+08:00',
+      source: { platform: 'win32', dshVersion: 'test', sessionFormat: 4 },
+      mode: 'sessions+workspaces',
+      sessions: [
+        {
+          id: 's_loose',
+          title: '未归组',
+          cwd: 'F:\\proj',
+          messageCount: 1,
+          sizeBytes: bytes.length,
+          path: 'sessions/s_loose/session.v4.jsonl.zstd',
+        },
+      ],
+      attachments: [],
+      workspaces: [
+        {
+          key: 'w1',
+          title: 'OtherWs',
+          sourcePath: 'F:\\proj',
+          sourcePlatform: 'win32',
+          fileCount: 0,
+          sizeBytes: 0,
+          root: 'workspaces/w1/files',
+        },
+      ],
+    }
+    const buffer = createZip([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') },
+      { name: 'sessions/s_loose/session.v4.jsonl.zstd', data: bytes },
+    ])
+    const result = await applyImport({ buffer, sessionRoot, targetRoot, platform: 'win32' })
+    assert.equal(result.targets[0].path, join(targetRoot, 'OtherWs'))
+    assert.equal(result.written[0].cwd, join(targetRoot, '_ungrouped'))
+    assert.ok(
+      result.written[0].path.startsWith(
+        sessionDir(sessionRoot, join(targetRoot, '_ungrouped'), 's_loose'),
+      ),
+      result.written[0].path,
+    )
+    assert.equal(
+      result.written[0].path.includes(join('OtherWs', 's_loose')),
+      false,
+      '未分组会话不得落入工作区 OtherWs',
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('I-14：missing-parent 的子会话不写盘（磁盘无文件、无目录），父不被复活', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-i14-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = join(dir, 'target')
+    const childBytes = makeSessionBytes({ id: 'c_orphan', cwd: '/src', parentSession: 'p_missing' })
+    const manifest = {
+      schemaVersion: 2,
+      createdAt: '2026-11-10T15:30:00+08:00',
+      source: { platform: 'win32', dshVersion: 'test', sessionFormat: 4 },
+      mode: 'sessions',
+      sessions: [
+        {
+          id: 'c_orphan',
+          title: '孤儿',
+          parentSessionId: 'p_missing',
+          origin: 'subagent',
+          cwd: '/src',
+          messageCount: 1,
+          sizeBytes: childBytes.length,
+          path: 'sessions/c_orphan/session.v4.jsonl.zstd',
+        },
+      ],
+      attachments: [],
+      workspaces: [],
+    }
+    const buffer = createZip([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') },
+      { name: 'sessions/c_orphan/session.v4.jsonl.zstd', data: childBytes },
+    ])
+    const result = await applyImport({ buffer, sessionRoot, targetRoot, platform: 'win32' })
+    assert.equal(result.written.length, 0)
+    assert.deepEqual(result.skipped, ['c_orphan'])
+    assert.equal(existsSync(sessionRoot), false)
+    assert.equal(existsSync(join(targetRoot, '_ungrouped')), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('I-34：标题恰为 "_ungrouped" 的用户工作区顺延，与未分组会话物理隔离', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-i34-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = join(dir, 'target')
+    const wsBytes = makeSessionBytes({ id: 's_ws', cwd: 'F:\\src\\ungrouped-named' })
+    const looseBytes = makeSessionBytes({ id: 's_loose', cwd: 'F:\\src\\loose' })
+    const manifest = {
+      schemaVersion: 2,
+      createdAt: '2026-11-10T15:30:00+08:00',
+      source: { platform: 'win32', dshVersion: 'test', sessionFormat: 4 },
+      mode: 'sessions+workspaces',
+      sessions: [
+        {
+          id: 's_ws',
+          title: '用户工作区会话',
+          workspaceKey: 'ws-1',
+          cwd: 'F:\\src\\ungrouped-named',
+          messageCount: 1,
+          sizeBytes: wsBytes.length,
+          path: 'sessions/s_ws/session.v4.jsonl.zstd',
+        },
+        {
+          id: 's_loose',
+          title: '未分组',
+          cwd: 'F:\\src\\loose',
+          messageCount: 1,
+          sizeBytes: looseBytes.length,
+          path: 'sessions/s_loose/session.v4.jsonl.zstd',
+        },
+      ],
+      attachments: [],
+      workspaces: [
+        {
+          key: 'ws-1',
+          title: '_ungrouped',
+          sourcePath: 'F:\\src\\ungrouped-named',
+          sourcePlatform: 'win32',
+          fileCount: 1,
+          sizeBytes: 5,
+          root: 'workspaces/ws-1/files',
+        },
+      ],
+    }
+    const buffer = createZip([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') },
+      { name: 'sessions/s_ws/session.v4.jsonl.zstd', data: wsBytes },
+      { name: 'sessions/s_loose/session.v4.jsonl.zstd', data: looseBytes },
+      { name: 'workspaces/ws-1/files/a.txt', data: Buffer.from('hello') },
+    ])
+    const result = await applyImport({ buffer, sessionRoot, targetRoot, platform: 'win32' })
+    assert.equal(result.targets.length, 1)
+    assert.equal(result.targets[0].action, 'rename')
+    assert.equal(result.targets[0].path, join(targetRoot, '_ungrouped (1)'))
+    const wsWritten = result.written.find((w) => w.id === 's_ws')
+    const looseWritten = result.written.find((w) => w.id === 's_loose')
+    assert.equal(wsWritten.cwd, join(targetRoot, '_ungrouped (1)'))
+    assert.equal(looseWritten.cwd, join(targetRoot, '_ungrouped'))
+    assert.ok(wsWritten.path.startsWith(sessionDir(sessionRoot, join(targetRoot, '_ungrouped (1)'), 's_ws')))
+    assert.ok(looseWritten.path.startsWith(sessionDir(sessionRoot, join(targetRoot, '_ungrouped'), 's_loose')))
+    assert.equal(existsSync(join(targetRoot, '_ungrouped (1)', 'a.txt')), true)
+    assert.equal(existsSync(join(targetRoot, '_ungrouped', 'a.txt')), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('I-35：fileCount:0 的仅归组工作区复用已登记目标目录，不清空/覆盖/备份已有文件', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-i35-'))
+  try {
+    const sessionRoot = join(dir, 'home', 'sessions')
+    const targetRoot = join(dir, 'target')
+    const myApp = join(targetRoot, 'My App')
+    await mkdir(myApp, { recursive: true })
+    await writeFile(join(myApp, 'README.md'), 'local-edit')
+    const bytes = makeSessionBytes({ id: 's1', cwd: '/src/My App' })
+    const manifest = {
+      schemaVersion: 2,
+      createdAt: '2026-11-10T15:30:00+08:00',
+      source: { platform: 'linux', dshVersion: 'test', sessionFormat: 4 },
+      mode: 'sessions',
+      sessions: [
+        {
+          id: 's1',
+          title: '会话',
+          workspaceKey: 'w1',
+          cwd: '/src/My App',
+          messageCount: 1,
+          sizeBytes: bytes.length,
+          path: 'sessions/s1/session.v4.jsonl.zstd',
+        },
+      ],
+      attachments: [],
+      workspaces: [
+        {
+          key: 'w1',
+          title: 'My App',
+          sourcePath: '/src/My App',
+          sourcePlatform: 'linux',
+          fileCount: 0,
+          sizeBytes: 0,
+          root: 'workspaces/w1/files',
+        },
+      ],
+    }
+    const buffer = createZip([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') },
+      { name: 'sessions/s1/session.v4.jsonl.zstd', data: bytes },
+    ])
+    const backupRoot = join(dir, 'backup')
+    const result = await applyImport({
+      buffer,
+      sessionRoot,
+      targetRoot,
+      platform: process.platform,
+      registeredPathKeys: [myApp],
+      backupRoot,
+    })
+    assert.equal(result.targets[0].action, 'reuse')
+    assert.equal(result.targets[0].path, myApp)
+    assert.equal(result.written[0].cwd, myApp)
+    assert.equal(await readFile(join(myApp, 'README.md'), 'utf8'), 'local-edit')
+    assert.deepEqual(result.workspaces.written, [])
+    assert.deepEqual(result.workspaces.overwritten, [])
+    assert.deepEqual(result.workspaces.backups, [])
+    assert.equal(existsSync(join(backupRoot, 'workspaces')), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

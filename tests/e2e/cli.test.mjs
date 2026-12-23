@@ -13,6 +13,8 @@ import { planExport } from '../../src/core/plan-export.js'
 import { readZip } from '../../src/core/zip-reader.js'
 import { projectKey } from '../../src/core/paths.js'
 import { scanFrames } from '../../src/core/zstd-frames.js'
+import { createZip } from '../../src/core/zip-writer.js'
+import { importPack } from '../../src/host/commands.js'
 
 const CLI = fileURLToPath(new URL('../../src/cli/index.js', import.meta.url))
 
@@ -579,6 +581,227 @@ test('R-03：CLI repair --dry-run 零写入；真实 repair 归一化 auto 三�
     assert.equal(linesAfter[8], linesBefore[8])
     const pluginEvent = parsed.find((event) => event.type === 'plugin:unknown/ext')
     assert.deepEqual(pluginEvent.data.host, host)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- Commit 3（G-3 / G-5）：I-36 组织状态互斥原子合并（Host 与 CLI 同源一致） ----
+
+function makeOrganizationFixture(dir, homeName) {
+  const home = join(dir, homeName)
+  const targetRoot = join(dir, 'target-' + homeName)
+  const targetCwd = join(targetRoot, 'Team')
+  const initial = {
+    unit: { name: 'workspace', version: 2 },
+    global: {
+      initialized: true,
+      workspaceIds: [],
+      archivedSessionIds: ['s_keep_arc'],
+      pinnedSessionIds: ['s_keep_pin', 's_skip_pin', 's_ow_clear'],
+    },
+    tables: { workspaces: {} },
+  }
+  return { home, targetRoot, targetCwd, initial }
+}
+
+function makeOrganizationPack() {
+  const sourceCwd = '/src/Team'
+  const definitions = [
+    { id: 's_new_pin', pinned: true, archived: false },
+    { id: 's_new_arc', pinned: false, archived: true },
+    { id: 's_both', pinned: true, archived: true },
+    { id: 's_ow_clear', pinned: false, archived: false },
+    { id: 's_legacy' },
+    // 目标既有且本次必须 skip（overwrite 策略下作为父缺失的子会话被谱系收敛降级为 skip）。
+    { id: 's_skip_pin', pinned: false, parentSessionId: 'p_gone', origin: 'subagent' },
+  ]
+  const entries = []
+  const sessions = []
+  for (const definition of definitions) {
+    const bytes = sessionBytes(definition.id, sourceCwd)
+    const { pinned, archived, ...rest } = definition
+    sessions.push({
+      ...rest,
+      title: definition.id,
+      workspaceKey: 'w1',
+      cwd: sourceCwd,
+      messageCount: 2,
+      sizeBytes: bytes.length,
+      path: `sessions/${definition.id}/session.v4.jsonl.zstd`,
+      ...(pinned !== undefined ? { pinned } : {}),
+      ...(archived !== undefined ? { archived } : {}),
+    })
+    entries.push({ name: `sessions/${definition.id}/session.v4.jsonl.zstd`, data: bytes })
+  }
+  const manifest = buildManifest({
+    platform: 'linux',
+    dshVersion: 'i36',
+    mode: 'sessions',
+    sessions,
+    workspaces: [
+      {
+        key: 'w1',
+        title: 'Team',
+        sourcePath: sourceCwd,
+        sourcePlatform: 'linux',
+        fileCount: 0,
+        sizeBytes: 0,
+        root: 'workspaces/w1/files',
+      },
+    ],
+  })
+  return {
+    manifest,
+    buffer: createZip([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') },
+      ...entries,
+    ]),
+  }
+}
+
+async function seedOrganizationHome(dir, fixture, existingIds) {
+  await mkdir(join(fixture.home, 'storages'), { recursive: true })
+  await writeFile(
+    join(fixture.home, 'storages', 'workspace.json'),
+    JSON.stringify(fixture.initial, null, 2),
+  )
+  for (const id of existingIds) {
+    const dirPath = join(
+      fixture.home,
+      'sessions',
+      `--${projectKey(fixture.targetCwd).slice(2, -2)}--`,
+      id,
+    )
+    await mkdir(dirPath, { recursive: true })
+    await writeFile(join(dirPath, 'session.v4.jsonl.zstd'), sessionBytes(id, fixture.targetCwd))
+  }
+}
+
+function normalizeOrganizationStorage(data) {
+  const tables = data.tables.workspaces
+  const workspaces = Object.values(tables)
+    .map((workspace) => ({
+      folder: workspace.path.split(/[\\/]/).pop(),
+      title: workspace.title,
+      sessionIds: workspace.sessionIds,
+    }))
+    .sort((a, b) => a.folder.localeCompare(b.folder))
+  return {
+    pinnedSessionIds: data.global.pinnedSessionIds,
+    archivedSessionIds: data.global.archivedSessionIds,
+    workspaceCount: data.global.workspaceIds.length,
+    workspaces,
+  }
+}
+
+test('I-36：Host 导入与 CLI import --overwrite 的组织状态互斥合并逐项一致且原子写入无残留', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-i36-'))
+  try {
+    const pack = makeOrganizationPack()
+    const packPath = join(dir, 'i36.dshpack')
+    await writeFile(packPath, pack.buffer)
+
+    // ① Host 导入（sessionPolicy: 'overwrite'）
+    const hostFixture = makeOrganizationFixture(dir, 'host-home')
+    await seedOrganizationHome(dir, hostFixture, ['s_ow_clear', 's_skip_pin'])
+    const hostResult = await importPack(
+      {
+        dshHome: hostFixture.home,
+        platform: process.platform,
+        workspaceRegistry: {
+          list: () => [],
+          create: async (path, title) => ({
+            id: 'entity-' + title,
+            path,
+            title,
+            attachSession: async () => {},
+          }),
+        },
+      },
+      packPath,
+      hostFixture.targetRoot,
+      { sessionPolicy: 'overwrite' },
+    )
+    assert.equal(hostResult.kind, 'success', hostResult.text)
+
+    // ② CLI import --overwrite 独立夹具
+    const cliFixture = makeOrganizationFixture(dir, 'cli-home')
+    await seedOrganizationHome(dir, cliFixture, ['s_ow_clear', 's_skip_pin'])
+    const cliResult = runCli([
+      'import',
+      '--home',
+      cliFixture.home,
+      '--pack',
+      packPath,
+      '--target',
+      cliFixture.targetRoot,
+      '--overwrite',
+    ])
+    assert.equal(cliResult.status, 0, cliResult.stderr + cliResult.stdout)
+
+    const hostData = JSON.parse(
+      await readFile(join(hostFixture.home, 'storages', 'workspace.json'), 'utf8'),
+    )
+    const cliData = JSON.parse(
+      await readFile(join(cliFixture.home, 'storages', 'workspace.json'), 'utf8'),
+    )
+
+    for (const [label, data, fixture] of [
+      ['host', hostData, hostFixture],
+      ['cli', cliData, cliFixture],
+    ]) {
+      const { pinnedSessionIds, archivedSessionIds } = data.global
+      assert.ok(pinnedSessionIds.includes('s_new_pin'), `${label}: s_new_pin 应置顶`)
+      assert.equal(archivedSessionIds.includes('s_new_pin'), false)
+      assert.ok(archivedSessionIds.includes('s_new_arc'), `${label}: s_new_arc 应归档`)
+      assert.equal(pinnedSessionIds.includes('s_new_arc'), false)
+      assert.ok(archivedSessionIds.includes('s_both'), `${label}: 归档优先`)
+      assert.equal(pinnedSessionIds.includes('s_both'), false)
+      assert.equal(pinnedSessionIds.includes('s_ow_clear'), false, `${label}: 覆盖清除置顶`)
+      assert.equal(archivedSessionIds.includes('s_ow_clear'), false)
+      assert.equal(pinnedSessionIds.includes('s_legacy'), false)
+      assert.equal(archivedSessionIds.includes('s_legacy'), false)
+      // 无关 / skip 会话的原成员关系逐项不变
+      assert.ok(pinnedSessionIds.includes('s_keep_pin'))
+      assert.equal(archivedSessionIds.includes('s_keep_pin'), false)
+      assert.ok(archivedSessionIds.includes('s_keep_arc'))
+      assert.equal(pinnedSessionIds.includes('s_keep_arc'), false)
+      assert.ok(pinnedSessionIds.includes('s_skip_pin'), `${label}: skip 会话仍置顶`)
+      assert.deepEqual(
+        [...pinnedSessionIds].sort(),
+        ['s_keep_pin', 's_new_pin', 's_skip_pin'],
+        `${label}: pinnedSessionIds 只应含保留项与新置顶项`,
+      )
+      assert.deepEqual(
+        [...archivedSessionIds].sort(),
+        ['s_both', 's_keep_arc', 's_new_arc'],
+        `${label}: archivedSessionIds 只应含保留项与新归档项`,
+      )
+      // s_both 仍在所属工作区 sessionIds 中；skip 会话不进入工作区成员
+      assert.equal(data.global.workspaceIds.length, 1)
+      const workspace = data.tables.workspaces[data.global.workspaceIds[0]]
+      assert.equal(workspace.title, 'Team')
+      assert.ok(workspace.sessionIds.includes('s_both'))
+      assert.equal(workspace.sessionIds.includes('s_skip_pin'), false)
+      assert.deepEqual(
+        [...workspace.sessionIds].sort(),
+        ['s_both', 's_legacy', 's_new_arc', 's_new_pin', 's_ow_clear'].sort(),
+        `${label}: 仅写入集 W 进入工作区成员`,
+      )
+      // 原子写入：目录中无 .tmp-* 残留
+      const storageFiles = await readdir(join(fixture.home, 'storages'))
+      assert.equal(
+        storageFiles.filter((name) => name.includes('.tmp-')).length,
+        0,
+        `${label}: 不应残留 .tmp-* 临时文件`,
+      )
+    }
+    assert.deepEqual(
+      normalizeOrganizationStorage(hostData),
+      normalizeOrganizationStorage(cliData),
+      'Host 与 CLI 的 workspace.json 两集合及工作区成员必须逐项相等',
+    )
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

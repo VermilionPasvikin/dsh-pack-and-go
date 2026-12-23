@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { access, copyFile, mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { ERROR_CODES, MoverError } from './errors.js'
 import { commitStagedDirectory, removeQuietly, stagingPath } from './apply-import.js'
@@ -27,6 +27,7 @@ import { planImport, planImportTargets } from './plan-import.js'
 import { rebindSessionBuffer, readSessionHeaderFromBuffer } from './session-rewrite.js'
 import { SESSION_FORMAT_VERSION } from './constants.js'
 import { restoreWorkspaceFiles } from './workspaces.js'
+import { normalizeSessionOrganizationFlags } from './workspace-state.js'
 import { listZip, readZipEntry } from './zip-reader.js'
 
 /**
@@ -291,6 +292,9 @@ export async function importSessionsToDisk(input) {
       path: file,
       cwd: effectiveCwd,
       action: session.action,
+      // 供上层合并 workspace.json 组织状态（G-3 / I-36）直接消费。
+      ...normalizeSessionOrganizationFlags(source),
+      ...(source.workspaceKey !== undefined ? { workspaceKey: source.workspaceKey } : {}),
       ...(session.migrateFrom !== undefined ? { migrateFrom: session.migrateFrom } : {}),
       ...(backupPath !== undefined ? { backupPath } : {}),
       ...(previousDir !== undefined ? { previousDir } : {}),
@@ -366,6 +370,8 @@ export async function applyImport(input) {
   if (typeof targetRoot !== 'string' || targetRoot.trim().length === 0) {
     throw importError('缺少目标目录 targetRoot', { reason: 'missing-target-root' })
   }
+  // 统一使用绝对目标根：未归组会话的 header.cwd 必须是绝对路径（I-13）。
+  const resolvedTargetRoot = resolve(targetRoot)
 
   const metas = listZip(buffer)
   if (!metas.some((meta) => meta.name === 'manifest.json')) {
@@ -389,7 +395,7 @@ export async function applyImport(input) {
         }
   const planned = await planImportTargets({
     manifest,
-    targetRoot,
+    targetRoot: resolvedTargetRoot,
     platform,
     registeredPathKeys,
     exists,
@@ -401,6 +407,7 @@ export async function applyImport(input) {
   for (const target of planned.targets) {
     pathMap.byKey[target.workspaceKey] = target.path
   }
+  if (typeof planned.ungroupedPath === 'string') pathMap.ungroupedPath = planned.ungroupedPath
 
   const nonJsonlIds = new Set(nonJsonlSessionIds)
   const mergedExistingSessionIds = [...new Set([...existingSessionIds, ...nonJsonlIds])]
@@ -411,6 +418,7 @@ export async function applyImport(input) {
     const sessionPlan = planImport({
       manifest,
       pathMap,
+      targetRoot: resolvedTargetRoot,
       existingSessionIds: mergedExistingSessionIds,
       existingWorkspacePaths: registeredPathKeys,
       existingCwdById,
@@ -447,6 +455,7 @@ export async function applyImport(input) {
     buffer,
     sessionRoot,
     pathMap,
+    targetRoot: resolvedTargetRoot,
     targetPlatform: platform,
     existingSessionIds: mergedExistingSessionIds,
     existingWorkspacePaths: registeredPathKeys,
@@ -464,6 +473,13 @@ export async function applyImport(input) {
   for (const target of planned.targets) {
     if (target.action === 'skip') continue
     await mkdir(target.path, { recursive: true })
+  }
+  // 未归组会话落到 `<targetRoot>/_ungrouped`（不登记为工作区，G-2 / I-13）。
+  const hasUngroupedWritten = sessions.written.some(
+    (written) => manifest.sessions.find((item) => item.id === written.id)?.workspaceKey === undefined,
+  )
+  if (hasUngroupedWritten) {
+    await mkdir(join(resolvedTargetRoot, '_ungrouped'), { recursive: true })
   }
   const workspaceEntries = []
   for (const meta of metas) {
