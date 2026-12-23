@@ -52,7 +52,7 @@ import { loadCatalog } from './catalog.js'
 import { registerWorkspaces } from './register.js'
 
 const USAGE =
-  '用法：mover export <目标> [--files] [--full] [--no-compress] [--no-preflight] [--exclude a,b] [--attachments] [--name 名称] [--workspace 目录 …] ' +
+  '用法：mover export <目标> [--files|--include-files] [--full] [--no-compress] [--no-preflight] [--exclude a,b] [--attachments|--no-attachments] [--name 名称] [--workspace 目录 …] ' +
   '| mover import <迁移包> <目标目录> [--overwrite] | mover list | mover find <目录> | mover size <目录…> | mover inspect <迁移包>'
 
 function timestamp() {
@@ -1323,14 +1323,15 @@ export async function handleMover(deps, invocation) {
   }
   const sub = args.shift()
   if (sub === 'export') {
-    const includeFiles = args.includes('--files')
+    const includeFiles = args.includes('--files') || args.includes('--include-files')
     const noFork = args.includes('--no-fork')
     const full = args.includes('--full')
     const noCompress = args.includes('--no-compress')
     // ADR-0012：预检默认执行，只有显式 --no-preflight 才跳过（P2-8 修的是
     // 命令入口此前用 `args.includes('--preflight')` 把默认值翻成了 false）。
     const preflight = !args.includes('--no-preflight')
-    const attachmentMode = args.includes('--attachments')
+    // E-10：附件默认开启，只有显式 --no-attachments 才关闭（兼容保留 --attachments）。
+    const attachmentMode = !args.includes('--no-attachments')
     const excludeAt = args.indexOf('--exclude')
     const excludedDirs =
       excludeAt >= 0
@@ -1352,12 +1353,14 @@ export async function handleMover(deps, invocation) {
       index > 0 && args[index - 1] === '--workspace'
     const flags = new Set([
       '--files',
+      '--include-files',
       '--no-fork',
       '--full',
       '--no-compress',
       '--no-preflight',
       '--exclude',
       '--attachments',
+      '--no-attachments',
       '--name',
       '--workspace',
     ])

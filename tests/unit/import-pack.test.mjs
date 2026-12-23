@@ -1310,3 +1310,25 @@ test('I-35：fileCount:0 的仅归组工作区复用已登记目标目录，不�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('I-13：直接调用 importSessionsToDisk 传入 targetRoot 时，未分组会话同样映射到 <targetRoot>/_ungrouped', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-i13-direct-'))
+  try {
+    const sessionRoot = join(dir, 'sessions')
+    const targetRoot = join(dir, 'target-root')
+    const result = await importSessionsToDisk({
+      buffer: makePackNoWorkspace(makeSessionBytes({ id: 's1', cwd: 'F:\\proj' })),
+      sessionRoot,
+      pathMap: { byKey: {} },
+      targetRoot,
+    })
+    assert.equal(result.written.length, 1)
+    assert.equal(result.written[0].cwd, join(targetRoot, '_ungrouped'))
+    assert.equal(
+      result.written[0].path,
+      join(sessionDir(sessionRoot, join(targetRoot, '_ungrouped'), 's1'), 'session.v4.jsonl.zstd'),
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

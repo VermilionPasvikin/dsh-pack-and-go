@@ -133,6 +133,9 @@ export async function importSessionsToDisk(input) {
   const plan = planImport({
     manifest,
     pathMap,
+    ...(typeof input.targetRoot === 'string' && input.targetRoot.trim().length > 0
+      ? { targetRoot: input.targetRoot }
+      : {}),
     existingSessionIds: input.existingSessionIds ?? [],
     existingWorkspacePaths: input.existingWorkspacePaths ?? [],
     existingCwdById: input.existingCwdById,

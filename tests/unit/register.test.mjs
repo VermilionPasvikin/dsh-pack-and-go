@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { registerWorkspaces } from '../../src/host/register.js'
 import { ERROR_CODES, MoverError } from '../../src/core/errors.js'
 import { createZip } from '../../src/core/zip-writer.js'
+import { mergeImportedWorkspacesIntoStorage } from '../../src/core/workspace-state.js'
 import { importPack } from '../../src/host/commands.js'
 
 test('登记工作区并返回实体', async () => {
@@ -182,6 +183,65 @@ test('I-36：Host importPack 只更新本次写入集 W 的组织状态，skip/�
     // 原子写入后无 .tmp-* 残留。
     const files = await readdir(join(home, 'storages'))
     assert.equal(files.filter((name) => name.includes('.tmp-')).length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('I-17：mergeImportedWorkspacesIntoStorage 迁移覆盖与覆盖转为未分组时从旧工作区解绑，避免双记账', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-register-i17-'))
+  try {
+    const oldWsPath = join(dir, 'ws-old')
+    const newWsPath = join(dir, 'ws-new')
+    await mkdir(oldWsPath, { recursive: true })
+    await mkdir(newWsPath, { recursive: true })
+    const storage = {
+      unit: { name: 'workspace', version: 2 },
+      global: {
+        initialized: true,
+        workspaceIds: ['id-old'],
+        archivedSessionIds: [],
+        pinnedSessionIds: [],
+      },
+      tables: {
+        workspaces: {
+          'id-old': {
+            path: oldWsPath,
+            title: 'Old',
+            sessionIds: ['s_migrated', 's_to_ungrouped', 's_keep', 's_skipped'],
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      },
+    }
+    const manifest = {
+      workspaces: [{ key: 'w-new', title: 'New', sourcePath: '/src/New' }],
+      sessions: [
+        { id: 's_migrated', workspaceKey: 'w-new' },
+        { id: 's_to_ungrouped' },
+        { id: 's_skipped', workspaceKey: 'w-new' },
+      ],
+    }
+    await mergeImportedWorkspacesIntoStorage(storage, {
+      manifest,
+      targets: [{ workspaceKey: 'w-new', path: newWsPath }],
+      written: [
+        { id: 's_migrated', targetId: 's_migrated', action: 'overwrite' },
+        { id: 's_to_ungrouped', targetId: 's_to_ungrouped', action: 'overwrite' },
+        { id: 's_skipped', targetId: 's_skipped', action: 'skip' },
+      ],
+      platform: process.platform,
+    })
+
+    const newWsId = storage.global.workspaceIds.find((id) => id !== 'id-old')
+    assert.ok(newWsId, '应新增目标工作区记录')
+    assert.deepEqual(
+      storage.tables.workspaces['id-old'].sessionIds,
+      ['s_keep', 's_skipped'],
+      '迁移覆盖到新工作区或未分组的会话必须从旧工作区移除，skip 与无关会话保持不动',
+    )
+    assert.deepEqual(storage.tables.workspaces[newWsId].sessionIds, ['s_migrated'])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

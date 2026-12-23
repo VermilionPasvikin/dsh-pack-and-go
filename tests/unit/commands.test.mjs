@@ -1301,6 +1301,28 @@ test('E-10：Host 默认开启附件导出，缺失对象记警告不阻断，�
     assert.match(offResult.text, /已关闭附件导出/)
     const offEntries = readZip(await readFile(off))
     assert.equal(offEntries.entries.filter((entry) => entry.name.startsWith('attachments/')).length, 0)
+
+    // 命令通道回退（/mover export）：默认不带 --attachments 也必须开启附件；
+    // 带 --no-attachments 必须关闭附件且不能把 --no-attachments 当成 sessionId。
+    const cmdDefault = join(dir, 'cmd-default.dshpack')
+    const cmdDefaultRes = await handleMover(deps, {
+      rawInput: `/mover export "${cmdDefault}" s1`,
+    })
+    assert.equal(cmdDefaultRes.kind, 'success', cmdDefaultRes.text)
+    const cmdDefaultEntries = readZip(await readFile(cmdDefault))
+    assert.ok(cmdDefaultEntries.entries.some((entry) => entry.name === `attachments/v1/objects/aa/${img}`))
+
+    const cmdOff = join(dir, 'cmd-off.dshpack')
+    const cmdOffRes = await handleMover(deps, {
+      rawInput: `/mover export "${cmdOff}" --no-attachments s1`,
+    })
+    assert.equal(cmdOffRes.kind, 'success', cmdOffRes.text)
+    assert.match(cmdOffRes.text, /已关闭附件导出/)
+    const cmdOffEntries = readZip(await readFile(cmdOff))
+    assert.equal(
+      cmdOffEntries.entries.filter((entry) => entry.name.startsWith('attachments/')).length,
+      0,
+    )
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

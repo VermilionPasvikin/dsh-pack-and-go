@@ -514,3 +514,20 @@
 - 其余最终验证（SPEC §1.2 SHA-256、联网上游兼容测试、`npm pack --dry-run`、真实 `0.3.0-rc.4` 宿主挂载零豁免 `runtime-audit.json`、`TEST-CASES.md` 机审、禁区 diff 与工作树干净）见交付报告。
 
 **状态**：Phase 3 Commit 5 完成，`G-1 ~ G-6` 全部由代码重构与自动化测试销账关闭；未 `git push`。
+
+---
+
+## 203 · 2026-12-23 · 修复命令通道附件默认与负向标志、workspace.json 迁移覆盖解绑及 targetRoot 透传
+
+**背景**：对 Phase 3 提交（DEVLOG 198–202）做逐行代码审计时检出 3 处边界缺陷与 1 处文档数字未同步：① `src/host/commands.js` 的 `handleMover` 命令入口仍以 `args.includes('--attachments')` 决定附件开关（导致聊天框 `/mover export` 或客户端 404 回退命令通道时默认漏导附件），且 `flags` 未纳入 `--no-attachments`（会被误当作 `sessionId`）；② `src/core/workspace-state.js` 的 `mergeImportedWorkspacesIntoStorage` 在迁移覆盖或覆盖变更为未分组时未从旧工作区 `sessionIds` 移除会话，会在 `storages/workspace.json` 留下双记账；③ `src/core/import-pack.js` 的 `importSessionsToDisk` 直接调用时漏向 `planImport` 透传 `input.targetRoot`；④ `docs/TEST-CASES.md §6` 联网 compat 与落盘计数未同步到最新实测值。按 Trigger B 先补 3 条失败单测再最小修复。
+
+**变更**
+- `src/host/commands.js`：`handleMover` 导出分支改为 `attachmentMode = !args.includes('--no-attachments')`，`flags` 与 `USAGE` 补齐 `--no-attachments` 与 `--include-files` 别名。
+- `src/core/workspace-state.js`：`mergeImportedWorkspacesIntoStorage` 对本次实际写入集 `W`（`action !== 'skip'`）先从非目标工作区的 `sessionIds` 中移除会话（含覆盖变更为无 `workspaceKey` 的未分组场景），再写入目标工作区，保证唯一归属。
+- `src/core/import-pack.js`：`importSessionsToDisk` 调用 `planImport` 时透传非空 `input.targetRoot`。
+- 测试与文档：`tests/unit/commands.test.mjs`、`tests/unit/register.test.mjs`、`tests/unit/import-pack.test.mjs` 新增 3 组回归断言；`docs/TEST-CASES.md §6` 与 `docs/INDEX.md` 同步最新实测基线计数与 DEVLOG 203 指针。
+
+**验证**
+- 修复前 3 条新增回归单测均精准失败；修复后 `npm run check`、`git diff --check` 与全量离线测试 `424 tests / 401 pass / 0 fail / 23 skipped` 全部通过。
+
+**状态**：Phase 3 验收收口完成，工作区干净（未 `git push`）。

@@ -158,6 +158,7 @@ export async function mergeImportedWorkspacesIntoStorage(data, input) {
     if (existingKey !== null && !idByPathKey.has(existingKey)) idByPathKey.set(existingKey, key)
   }
   const targetByKey = new Map(targets.map((target) => [target.workspaceKey, target]))
+  const tableIdByWorkspaceKey = new Map()
   for (const workspace of manifest.workspaces ?? []) {
     const target = targetByKey.get(workspace.key)
     if (!target || typeof target.path !== 'string') continue
@@ -183,16 +184,34 @@ export async function mergeImportedWorkspacesIntoStorage(data, input) {
       ids.push(id)
       if (targetPathKey !== null) idByPathKey.set(targetPathKey, id)
     }
-    const imported = written
-      .filter((session) => {
-        if (session.action === 'skip') return false
-        const source = (manifest.sessions ?? []).find((item) => item.id === session.id)
-        return source?.workspaceKey === workspace.key
-      })
-      .map((session) => session.targetId)
-    for (const sessionId of imported) {
-      if (!Array.isArray(tables[id].sessionIds)) tables[id].sessionIds = []
-      if (!tables[id].sessionIds.includes(sessionId)) tables[id].sessionIds.push(sessionId)
+    tableIdByWorkspaceKey.set(workspace.key, id)
+  }
+
+  // I-17 / DESIGN §6.1：仅对本次实际写入集 W 维护唯一工作区归属。
+  // 迁移覆盖到新工作区或变更为未分组（无 workspaceKey）时，先从所有其它工作区解绑，避免双记账。
+  const sourceById = new Map((manifest.sessions ?? []).map((item) => [item.id, item]))
+  for (const session of written) {
+    if (!session || session.action === 'skip') continue
+    const sessionId =
+      typeof session.targetId === 'string' && session.targetId.length > 0
+        ? session.targetId
+        : session.id
+    if (typeof sessionId !== 'string' || sessionId.length === 0) continue
+    const source = sourceById.get(session.id)
+    const targetTableId =
+      source?.workspaceKey !== undefined
+        ? tableIdByWorkspaceKey.get(source.workspaceKey)
+        : undefined
+    for (const [otherId, entry] of Object.entries(tables)) {
+      if (otherId === targetTableId || !Array.isArray(entry?.sessionIds)) continue
+      const idx = entry.sessionIds.indexOf(sessionId)
+      if (idx >= 0) entry.sessionIds.splice(idx, 1)
+    }
+    if (targetTableId !== undefined && tables[targetTableId]) {
+      if (!Array.isArray(tables[targetTableId].sessionIds)) tables[targetTableId].sessionIds = []
+      if (!tables[targetTableId].sessionIds.includes(sessionId)) {
+        tables[targetTableId].sessionIds.push(sessionId)
+      }
     }
   }
   return data
