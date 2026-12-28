@@ -1,9 +1,9 @@
-# DSH 跨平台迁移助手（dsh-pack-and-go）· 需求规格 v2.1
+# DSH 跨平台迁移助手（dsh-pack-and-go）· 需求规格 v2.2
 
-> 状态：**现行基线 v2.1**（2026-12-23；外围特性冻结 · 上下文等价随宿主受控演进，须经 ADR 升版；历史版本演进摘要见文末附录）。
+> 状态：**现行基线 v2.2**（2026-04；外围特性冻结 · 上下文等价随宿主受控演进，须经 ADR 升版；历史版本演进摘要见文末附录）。
 > 冻结规则：任何需求变更必须先写 ADR（`docs/DECISIONS.md`）、再更新本文件并升版本号；宿主上下文结构变化触发规格更新的流程见 §7。
 > **北极星**：导入另一台机器/平台的 DSH 后，使用体验就像该工作从一开始就在目标机器目标目录原生进行一样——除本规格显式声明的物理/安全非等价边界外。
-> 本版取代 v2.0；决策依据见 [ADR-0025](DECISIONS.md) 与 [ADR-0026](DECISIONS.md)（交互理解成本与跨平台体验优化：导出元数据与文件解耦、附件默认开启、自动预览与覆盖二次确认、增量接力谱系放行、`_ungrouped` 预留、置顶/归档互斥合并、跨平台权限矩阵补强）。
+> 本版取代 v2.1；决策依据见 [ADR-0025](DECISIONS.md)、[ADR-0026](DECISIONS.md) 与 [ADR-0027](DECISIONS.md)（适配 DSH `0.4.0-rc.1`：`workspace` 存储域 v2→v3 多目录环境模型、可选 `extraDirectories`、`#66 environment/change` 归类 `LOCALIZE_ENV`、Web UI 高级选项「全量打包」与「导出工作区附加目录」默认勾选、`~deleting-` 残留过滤）。
 
 ---
 
@@ -91,7 +91,7 @@
 
 ### 1.2 上下文载体与重绑定策略分类总表
 
-**基线**：DSH `0.3.0`（参考 `0.3.0-rc.4` 源码与运行时探针清点；当前仓库冻结的兼容基线版本以 [docs/INDEX.md](INDEX.md) 为准）全量存储域、`SessionHeader` 全部字段与 `KNOWN_SESSION_EVENT_TYPES` 的 65 种持久化事件；外加 DSH_HOME 顶层资产。宿主新版本新增的载体必须在 §7 的协议下更新本表。
+**基线**：DSH `0.4.0`（参考 `0.4.0-rc.1` 源码与运行时探针清点；当前仓库冻结的兼容基线版本以 [docs/INDEX.md](INDEX.md) 为准）全量存储域、`SessionHeader` 全部字段与 `KNOWN_SESSION_EVENT_TYPES` 的 66 种持久化事件；外加 DSH_HOME 顶层资产。宿主新版本新增的载体必须在 §7 的协议下更新本表。
 
 **五种策略的定义（每个载体行只标一种；同一字段不得同时归两种策略）**：
 
@@ -109,16 +109,17 @@
 |---|---|---|---|
 | R-1 | `REMAP_PATH` | `SessionHeader.cwd` | 重绑定为目标工作目录；无 `workspaceKey` 的会话（含原 cwd 缺失）落到 `<目标目录>/_ungrouped`；结果在目标机为 `isAbsolute` 的真实存在目录 |
 | R-2 | `REMAP_PATH` | 会话落盘目录键 `--projectKey(cwd)--`（在目标 `sessionRoot` 下承载 `sessions/<session-id>/…`） | 用重绑定后的 cwd 重新计算 `projectKey`/目录名并落到目标 `sessionRoot`；保留既有迁移生成的新 generation 路径规则（FR-10、NFR-6） |
-| R-3 | `REMAP_PATH` | `storages/workspace.json` 工作区记录 `path`（目标侧） | 映射为 `<目标目录>/<工作区标题>` 的规划落点并登记为目标工作区；落点按 FR-8 四步判据；原路径仅留作预览/溯源显示 |
-| R-4 | `REMAP_PATH` | `working-directory/change.data.cwd`（0.2.x 兼容事件） | 按工作区 `旧路径 → 新路径` 映射改写；源工作区根外路径回落目标工作区 cwd（既有 ADR-0017 口径）；事件其余字段原样 |
-| R-5 | `REMAP_PATH` | `workspace-root/change.data.cwd`（0.3.0+） | 同 R-4 改写；`data.host` 另按 L-1 处理 |
-| R-6 | `REMAP_PATH` | `deliverables/presented.data.files[].path` | 改写为目标工作区相对 POSIX 路径；目标机可点击打开；同一事件其余字段不改 |
-| R-7 | `REMAP_PATH` | `tool/call.data.meta.cwd`、`tool/result.data.meta.cwd` | 若为结构化绝对工作目录则映射为目标会话 cwd；工具的 `arguments`、`message` 等对话内容不改（见 V-1、V-2）；与 `tool/result.meta` 同词表的 `tool/ptc-dispatch.data.meta.cwd`（若出现）按同规则处理 |
+| R-3 | `REMAP_PATH` | `storages/workspace.json` 工作区记录路径（v2 `path` / v3 `tables.environments[defaultEnvironmentId].resources`） | 主目录映射为 `<目标目录>/<工作区标题>`；已导出的附加目录（`extraDirectories`）逐项映射为 `<目标目录>/<附加目录名>` 并写入目标 v3 `environments.resources`（复用同源路径、冲突避让）；落点按 FR-8 四步判据；原路径仅留作预览/溯源显示 |
+| R-4 | `REMAP_PATH` | `working-directory/change.data.cwd`（0.2.x 兼容事件） | 按工作区主目录与已打包附加目录的 `旧路径 → 新路径` 映射改写；源工作区根外路径回落目标工作区 cwd（既有 ADR-0017 口径）；事件其余字段原样 |
+| R-5 | `REMAP_PATH` | `workspace-root/change.data.cwd`（0.3.0+） | 同 R-4 改写（覆盖主目录与已打包附加目录）；`data.host` 另按 L-1 处理 |
+| R-6 | `REMAP_PATH` | `deliverables/presented.data.files[].path` | 改写为目标工作区相对 POSIX 路径（附加目录命中时映射到对应目标附加目录路径）；目标机可点击打开；同一事件其余字段不改 |
+| R-7 | `REMAP_PATH` | `tool/call.data.meta.cwd`、`tool/result.data.meta.cwd` | 若为结构化绝对工作目录（主目录或已打包附加目录）则映射为对应目标目录；工具的 `arguments`、`message` 等对话内容不改（见 V-1、V-2）；与 `tool/result.meta` 同词表的 `tool/ptc-dispatch.data.meta.cwd`（若出现）按同规则处理 |
 | L-1 | `LOCALIZE_ENV` | `workspace-root/change.data.host` | 凡跨客户端/重定位导入（含同 OS 跨机器/跨实例）一律**剥离**该字段，回落目标本机；不把 `host.cwd` 当本机路径；`repair` 既有保留/修复语义以 ADR-0017 补充为准，不扩大为源机 host 重建 |
 | L-2 | `LOCALIZE_ENV` | `permission/preset = 'auto'` | 源机 `auto` 预设 → `workspace-write`；触发条件为跨客户端/重定位导入（含同 OS 跨机器/跨实例），不以 `source.platform !== targetPlatform` 为唯一开关；`repair` 沿用同一归一化 |
 | L-3 | `LOCALIZE_ENV` | 伴随 `auto` 的 `sandbox/mode = 'danger-full-access'` | 同 L-2 触发时归一化为 `workspace-write`；非伴随 `auto` 的显式用户策略不在本条归一化范围 |
 | L-4 | `LOCALIZE_ENV` | 伴随 `auto` 的 `approval/policy = 'never'` | 同 L-2 触发时归一化为 `ask`；与 L-2/L-3 三件套一致口径 |
-| B-1 | `BUNDLE_CLOSURE` | `storages/workspace.json` 工作区元数据（工作区 ID、标题、顺序等）与 `global.pinnedSessionIds`、`global.archivedSessionIds` | 导出读取所选会话的置顶/归档归属并写入 `manifest.sessions[].pinned` / `.archived`；导入时把**导入的会话**按其 manifest 值（缺省 `false`）恢复到目标 `global` 集合，不覆盖/清除目标端其它已有会话的置顶/归档状态；工作区标题/顺序目标侧按规划重建 |
+| L-5 | `LOCALIZE_ENV` | `environment/change.data.id`（0.4.0+，`@deepseek-ai/dsh-session-environment`） | 跨机/重定位导入时重绑为目标工作区的 `defaultEnvironmentId`（使 `otherDirectories()` 立即解析目标附加目录，避免源机悬空 ID）；无归属工作区（`_ungrouped`）会话重绑为新生成的本地 UUID（满足 `zod.string().min(1)` 且零源端 ID 残留）；同机 `repair` 原地修复保留原值 |
+| B-1 | `BUNDLE_CLOSURE` | `storages/workspace.json` 工作区元数据（v2 `path` / v3 `tables.workspaces` + `tables.environments`、ID、标题、顺序、可选附加目录 `extraDirectories`）与 `global.pinnedSessionIds`、`global.archivedSessionIds` | 导出主目录始终完整采集、附加目录按 `includeExtraDirs`（默认 `true`）采集并写入 `manifest.workspaces[].extraDirectories`；同时读取所选会话的置顶/归档归属写入 `manifest.sessions[].pinned` / `.archived`；导入时按原生版本写回 v3（或显式 v2 兼容）且把**导入的会话**按其 manifest 值（缺省 `false`）恢复到目标 `global` 集合，不覆盖/清除目标端其它已有会话的置顶/归档状态；工作区标题/顺序目标侧按规划重建 |
 | B-2 | `BUNDLE_CLOSURE` | `origin='subagent'` / `'side'` 谱系会话、`header.parentSession` 与 `manifest.sessions[].parentSessionId` / `origin` | 默认连带 `side`/`subagent` 谱系及普通 fork 链；导出写 `parentSessionId`/`origin`；导入按包内/目标 ID 映射重建父子归属，`side`/`subagent` 的 UI 分组与父归属不丢；`rewind` 旧父默认不自动连带、不复活（显式选中旧父仍可导出）；增量接力时父会话因目标机已存在且可读而被 `skip`，新子/`side`/fork 会话照常导入并挂接目标机既有父会话；仅当父既不在本次写入集也不存在于目标机可用会话集时，子会话才降级为 `skip`（`reason: 'missing-parent'`）并写入警告；目标端孤立/无需被连带的不相关会话不受影响 |
 | B-3 | `BUNDLE_CLOSURE` | 事件中全部 `attachment.attachmentId`（`sha256:*`）引用的附件对象 | 按引用收集并复制 `attachments/v1/{objects,file-objects,files}` 下对应对象（同内容只存一份）；覆盖消息、工具结果、PTC 子调用等所有事件中的附件引用；缺失对象单独报告、不阻断其他内容（FR-13） |
 | B-4 | `BUNDLE_CLOSURE` | 会话与工作区/附件之间的归属关系 | 导入时按 `workspaceKey` 归入目标工作区；未分组会话按 R-1 归入 `_ungrouped` 且不登记工作区；deliverables/attachments 关系随 R-6/B-3 恢复 |
@@ -133,11 +134,11 @@
 | E-3 | `BOUNDARY_EXCLUDE` | 实验性非 JSONL 会话存储（SQLite `sessions/.segments/*.json` 路由标记，或无 `location.path` 的会话快照） | **显式识别**：UI 列表标注/置灰，CLI 标注/报错；导出默认禁用/跳过并报告，混选报错，`--strict` 拒绝；导入禁止覆盖（`sqlite-storage` 不可覆盖；`skip` 不写孤儿 JSONL；`overwrite` 在写盘前以 `PACK_INVALID` 拒绝）；不引入 SQLite 原生驱动；全新会话仍写 JSONL，由目标宿主按自身策略懒迁移为 SQLite；未知字段/版本不猜测 |
 | E-4 | `BOUNDARY_EXCLUDE` | 目标 OS 物理不可表示项（如文件名非法、大小写冲突、Windows 长路径无法表示、损坏/越界/无法表示的符号链接、不可解码编码） | 不是静默丢弃：按 FR-9 确定性重命名/解引用/跳过并在转换报告逐项记录；100% 可追溯（EQ-4） |
 
-#### 1.2.2 DSH 0.3.0 全量存储域（`storageDomain`）归类
+#### 1.2.2 DSH 0.4.0 全量存储域（`storageDomain`）归类
 
-| 存储域（0.3.0） | 形态/用途 | 策略 | 规则 |
+| 存储域（0.4.0） | 形态/用途 | 策略 | 规则 |
 |---|---|---|---|
-| `workspace` | `storages/workspace.json`：`tables.workspaces`、`global.workspaceIds`/`archivedSessionIds`/`pinnedSessionIds` 等（version 2） | `BUNDLE_CLOSURE` | 工作区元数据与置顶/归档按 B-1 采集/恢复；其中 `path` 字段另由 R-3 重绑定；目标端其它会话的全局归属不改 |
+| `workspace` | `storages/workspace.json`：v3 `tables.workspaces`（含 `defaultEnvironmentId`）+ `tables.environments`（`resources: [{ kind: 'dir', path }, ...]`）+ `global.workspaceIds`/`archivedSessionIds`/`pinnedSessionIds`（version 3，`compatibleVersions: [2]`） | `BUNDLE_CLOSURE` | 工作区元数据、可选附加目录（`extraDirectories`）与置顶/归档按 B-1 采集/恢复；主目录与附加目录路径另由 R-3 重绑定；向后兼容 v2；目标端其它会话的全局归属不改 |
 | `session_projcache` | `storages/session_projcache/sessions/<id>.json`，投影缓存 | `BOUNDARY_EXCLUDE` | 派生缓存，不是可移植真源；不打包，目标宿主从会话日志重建（不得把源机缓存当会话状态） |
 | `schedule` | `storages/schedule.json`（tasks / 定时计划，version 2） | `BOUNDARY_EXCLUDE` | 源机宿主定时器；不迁移、不注册；对应 `schedule/change` 事件按 E-2 |
 | `remote_config` | 远程配置缓存域 | `BOUNDARY_EXCLUDE` | 宿主/机器级临时缓存，不迁移；目标宿主自取 |
@@ -152,7 +153,7 @@
 | `im_session_commands` | 实验性 IM 会话命令域 | `BOUNDARY_EXCLUDE` | 外部渠道命令状态，不迁移 |
 | `im_telegram` | 实验性 Telegram 集成域 | `BOUNDARY_EXCLUDE` | 外部渠道集成状态，不迁移 |
 
-> 说明：这些是 DSH `0.3.0`（参考 `0.3.0-rc.4` 源码清点）`storageDomain` 定义的全部域；仅 `workspace` 属于迁移用户上下文，其余为派生/瞬态/宿主外部状态，统一显式 `BOUNDARY_EXCLUDE`。未来新增域名按 §7 先归类再入库。`storages/` 之外的核心资产（`sessions/`、`attachments/`、`profiles/`、`.credentials.yaml`、`~/.agents` 等）按下方 Header/事件/资产规则处理。
+> 说明：这些是 DSH `0.4.0`（参考 `0.4.0-rc.1` 源码清点，并保留历史 `0.3.0` 显式排除域）`storageDomain` 定义的全部域；仅 `workspace` 属于迁移用户上下文，其余为派生/瞬态/宿主外部状态，统一显式 `BOUNDARY_EXCLUDE`。未来新增域名按 §7 先归类再入库。`storages/` 之外的核心资产（`sessions/`、`attachments/`、`profiles/`、`.credentials.yaml`、`~/.agents` 等）按下方 Header/事件/资产规则处理。
 
 #### 1.2.3 SessionHeader 字段逐项归类（DSH 0.3.0）
 
@@ -170,9 +171,9 @@
 
 > 旧版 `working-directory/change` 事件为 0.2.x 兼容保留在事件集；新写入使用 `workspace-root/change`。`projectKey`/目录键规则见 §5.2。
 
-#### 1.2.4 `KNOWN_SESSION_EVENT_TYPES` 全量 65 种事件逐项归类
+#### 1.2.4 `KNOWN_SESSION_EVENT_TYPES` 全量 66 种事件逐项归类
 
-> 按**主要策略**每行归入一类（`REMAP_PATH` 6 + `LOCALIZE_ENV` 3 + `BOUNDARY_EXCLUDE` 2 + `VERBATIM` 54 = 65）；同一事件内不同字段按 §1.2.1 行处理（如 `workspace-root/change` 的 `data.cwd` 按 R-5 而 `data.host` 按 L-1；`tool/call`/`tool/result` 的 `meta.cwd` 按 R-7，其文本按 V-1/V-2）。事件名全集参考 DSH `0.3.0-rc.4` 的 `KNOWN_SESSION_EVENT_TYPES` 清点。
+> 按**主要策略**每行归入一类（`REMAP_PATH` 6 + `LOCALIZE_ENV` 4 + `BOUNDARY_EXCLUDE` 2 + `VERBATIM` 54 = 66）；同一事件内不同字段按 §1.2.1 行处理（如 `workspace-root/change` 的 `data.cwd` 按 R-5 而 `data.host` 按 L-1；`tool/call`/`tool/result` 的 `meta.cwd` 按 R-7，其文本按 V-1/V-2）。事件名全集参考 DSH `0.4.0-rc.1` 的 `KNOWN_SESSION_EVENT_TYPES` 清点。
 
 | # | 事件类型 | 策略 | 处理要点 |
 |---|---|---|---|
@@ -192,55 +193,56 @@
 | 14 | `compaction/summary` | `VERBATIM` | 压缩摘要原文（不重算） |
 | 15 | `deliverables/presented` | `REMAP_PATH` | R-6：`data.files[].path`→工作区相对 POSIX；其余字段保留 |
 | 16 | `developer/message` | `VERBATIM` | 原文保留 |
-| 17 | `feedback/message-delete` | `VERBATIM` | 会话内反馈记录原文 |
-| 18 | `feedback/message-put` | `VERBATIM` | 会话内反馈记录原文 |
-| 19 | `feedback/record` | `VERBATIM` | 会话内反馈记录原文 |
-| 20 | `goal/change` | `VERBATIM` | 会话内目标状态原文 |
-| 21 | `hook/invoked` | `VERBATIM` | 历史 hook 调用记录原文（不重建 hook 运行态） |
-| 22 | `hook/result` | `VERBATIM` | 历史 hook 结果原文 |
-| 23 | `image/offload` | `VERBATIM` | 图片卸载记录原文；关联附件 B-3 |
-| 24 | `job/registered` | `BOUNDARY_EXCLUDE` | E-2：源机后台进程不迁移/不复活，仅可留历史记录 |
-| 25 | `job/settled` | `VERBATIM` | 历史任务结果原文（不复活后台进程） |
-| 26 | `llm/retry` | `VERBATIM` | 请求重试记录原文 |
-| 27 | `llm/retry-started` | `VERBATIM` | 请求重试记录原文 |
-| 28 | `model/selection` | `VERBATIM` | 会话模型选择原文（不跨账号迁移） |
-| 29 | `permission/preset` | `LOCALIZE_ENV` | L-2：源机 `auto`→`workspace-write` |
-| 30 | `plan/mode` | `VERBATIM` | 计划模式原文 |
-| 31 | `request/context` | `VERBATIM` | 请求上下文记录原文 |
-| 32 | `request/header` | `VERBATIM` | 请求头记录原文（非会话 Header） |
-| 33 | `sandbox/mode` | `LOCALIZE_ENV` | L-3：伴随 `auto` 的 `danger-full-access`→`workspace-write` |
-| 34 | `schedule/change` | `BOUNDARY_EXCLUDE` | E-2：宿主定时器不迁移/不注册 |
-| 35 | `session-log-deepseek/delivery-accepted` | `VERBATIM` | 投递接受记录原文 |
-| 36 | `session/end-seed` | `VERBATIM` | 继承种子标记原文 |
-| 37 | `session/title` | `VERBATIM` | 标题原文 |
-| 38 | `session/title-llm-request` | `VERBATIM` | 历史标题生成请求原文（仅历史，不重放） |
-| 39 | `step/end` | `VERBATIM` | 原文保留 |
-| 40 | `step/start` | `VERBATIM` | 原文保留 |
-| 41 | `subagent/catalog` | `VERBATIM` | 子代理目录历史原文 |
-| 42 | `subagent/descriptor` | `VERBATIM` | 子代理描述原文；谱系由 B-2/Header 决定 |
-| 43 | `subagent/model-selection-policy` | `VERBATIM` | 策略原文 |
-| 44 | `system/message` | `VERBATIM` | 原文保留 |
-| 45 | `team/member` | `VERBATIM` | 团队记录原文 |
-| 46 | `team/message/delivered` | `VERBATIM` | 团队消息原文 |
-| 47 | `team/message/queued` | `VERBATIM` | 团队消息原文 |
-| 48 | `team/mode` | `VERBATIM` | 团队模式原文 |
-| 49 | `team/task` | `VERBATIM` | 团队任务原文 |
-| 50 | `todo/write` | `VERBATIM` | 待办状态原文 |
-| 51 | `tool-workflow/agent-end` | `VERBATIM` | 工具工作流记录原文 |
-| 52 | `tool-workflow/agent-start` | `VERBATIM` | 工具工作流记录原文 |
-| 53 | `tool-workflow/run-end` | `VERBATIM` | 工具工作流记录原文 |
-| 54 | `tool-workflow/run-start` | `VERBATIM` | 工具工作流记录原文 |
-| 55 | `tool/call` | `REMAP_PATH` | R-7：`data.meta.cwd` 重绑定；`arguments` 按 V-2 原文不改 |
-| 56 | `tool/ptc-dispatch` | `REMAP_PATH` | 同 `tool/result.meta` 词表的 `data.meta.cwd` 若存在按 R-7；content 原文 |
-| 57 | `tool/ptc-dispatch-start` | `VERBATIM` | PTC 子调用开始记录/arguments 原文 |
-| 58 | `tool/result` | `REMAP_PATH` | R-7：`data.meta.cwd` 重绑定；`message`/错误文本按 V-2 原文不改 |
-| 59 | `turn/end` | `VERBATIM` | 回合记录原文 |
-| 60 | `turn/start` | `VERBATIM` | 回合记录原文 |
-| 61 | `user/message` | `VERBATIM` | 对话原文；附件引用 B-3 |
-| 62 | `web/deepseek-search-llm-request` | `VERBATIM` | 历史搜索请求记录原文（不重放） |
-| 63 | `working-directory/change` | `REMAP_PATH` | R-4：0.2.x 兼容事件 `data.cwd` 重绑定 |
-| 64 | `workspace-root/change` | `REMAP_PATH` | R-5：`data.cwd` 重绑定；`data.host` 见 L-1（LOCALIZE_ENV） |
-| 65 | `workspace/changes` | `VERBATIM` | 工作区变更记录原文（不重新执行） |
+| 17 | `environment/change` | `LOCALIZE_ENV` | L-5：绑定目标工作区 `defaultEnvironmentId`（无归属会话新本地 UUID；`repair` 保留原值） |
+| 18 | `feedback/message-delete` | `VERBATIM` | 会话内反馈记录原文 |
+| 19 | `feedback/message-put` | `VERBATIM` | 会话内反馈记录原文 |
+| 20 | `feedback/record` | `VERBATIM` | 会话内反馈记录原文 |
+| 21 | `goal/change` | `VERBATIM` | 会话内目标状态原文 |
+| 22 | `hook/invoked` | `VERBATIM` | 历史 hook 调用记录原文（不重建 hook 运行态） |
+| 23 | `hook/result` | `VERBATIM` | 历史 hook 结果原文 |
+| 24 | `image/offload` | `VERBATIM` | 图片卸载记录原文；关联附件 B-3 |
+| 25 | `job/registered` | `BOUNDARY_EXCLUDE` | E-2：源机后台进程不迁移/不复活，仅可留历史记录 |
+| 26 | `job/settled` | `VERBATIM` | 历史任务结果原文（不复活后台进程） |
+| 27 | `llm/retry` | `VERBATIM` | 请求重试记录原文 |
+| 28 | `llm/retry-started` | `VERBATIM` | 请求重试记录原文 |
+| 29 | `model/selection` | `VERBATIM` | 会话模型选择原文（不跨账号迁移） |
+| 30 | `permission/preset` | `LOCALIZE_ENV` | L-2：源机 `auto`→`workspace-write` |
+| 31 | `plan/mode` | `VERBATIM` | 计划模式原文 |
+| 32 | `request/context` | `VERBATIM` | 请求上下文记录原文 |
+| 33 | `request/header` | `VERBATIM` | 请求头记录原文（非会话 Header） |
+| 34 | `sandbox/mode` | `LOCALIZE_ENV` | L-3：伴随 `auto` 的 `danger-full-access`→`workspace-write` |
+| 35 | `schedule/change` | `BOUNDARY_EXCLUDE` | E-2：宿主定时器不迁移/不注册 |
+| 36 | `session-log-deepseek/delivery-accepted` | `VERBATIM` | 投递接受记录原文 |
+| 37 | `session/end-seed` | `VERBATIM` | 继承种子标记原文 |
+| 38 | `session/title` | `VERBATIM` | 标题原文 |
+| 39 | `session/title-llm-request` | `VERBATIM` | 历史标题生成请求原文（仅历史，不重放） |
+| 40 | `step/end` | `VERBATIM` | 原文保留 |
+| 41 | `step/start` | `VERBATIM` | 原文保留 |
+| 42 | `subagent/catalog` | `VERBATIM` | 子代理目录历史原文 |
+| 43 | `subagent/descriptor` | `VERBATIM` | 子代理描述原文；谱系由 B-2/Header 决定 |
+| 44 | `subagent/model-selection-policy` | `VERBATIM` | 策略原文 |
+| 45 | `system/message` | `VERBATIM` | 原文保留 |
+| 46 | `team/member` | `VERBATIM` | 团队记录原文 |
+| 47 | `team/message/delivered` | `VERBATIM` | 团队消息原文 |
+| 48 | `team/message/queued` | `VERBATIM` | 团队消息原文 |
+| 49 | `team/mode` | `VERBATIM` | 团队模式原文 |
+| 50 | `team/task` | `VERBATIM` | 团队任务原文 |
+| 51 | `todo/write` | `VERBATIM` | 待办状态原文 |
+| 52 | `tool-workflow/agent-end` | `VERBATIM` | 工具工作流记录原文 |
+| 53 | `tool-workflow/agent-start` | `VERBATIM` | 工具工作流记录原文 |
+| 54 | `tool-workflow/run-end` | `VERBATIM` | 工具工作流记录原文 |
+| 55 | `tool-workflow/run-start` | `VERBATIM` | 工具工作流记录原文 |
+| 56 | `tool/call` | `REMAP_PATH` | R-7：`data.meta.cwd` 重绑定；`arguments` 按 V-2 原文不改 |
+| 57 | `tool/ptc-dispatch` | `REMAP_PATH` | 同 `tool/result.meta` 词表的 `data.meta.cwd` 若存在按 R-7；content 原文 |
+| 58 | `tool/ptc-dispatch-start` | `VERBATIM` | PTC 子调用开始记录/arguments 原文 |
+| 59 | `tool/result` | `REMAP_PATH` | R-7：`data.meta.cwd` 重绑定；`message`/错误文本按 V-2 原文不改 |
+| 60 | `turn/end` | `VERBATIM` | 回合记录原文 |
+| 61 | `turn/start` | `VERBATIM` | 回合记录原文 |
+| 62 | `user/message` | `VERBATIM` | 对话原文；附件引用 B-3 |
+| 63 | `web/deepseek-search-llm-request` | `VERBATIM` | 历史搜索请求记录原文（不重放） |
+| 64 | `working-directory/change` | `REMAP_PATH` | R-4：0.2.x 兼容事件 `data.cwd` 重绑定 |
+| 65 | `workspace-root/change` | `REMAP_PATH` | R-5：`data.cwd` 重绑定；`data.host` 见 L-1（LOCALIZE_ENV） |
+| 66 | `workspace/changes` | `VERBATIM` | 工作区变更记录原文（不重新执行） |
 
 **事件表之外的插件事件**：宿主外插件的 `plugin:*` 事件不属于 `KNOWN_SESSION_EVENT_TYPES`（由宿主 `ignorable` 兼容机制承载）；持久化记录按 V-4 原文保留，不因未知而静默丢弃，也不迁移插件本体或插件外部状态。
 
@@ -392,13 +394,14 @@
 | 工作区/对话勾选树 | 主界面 | — |
 | 含项目文件 | 主界面（一个开关） | 勾了工作区则开 |
 | 搜索、显示已归档、只带文件 | 次要（行内/超过阈值才出现） | 关 |
-| 排除规则 | 高级折叠 | 排除 `node_modules`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`dist`、`build`、`out`、`.next`、`coverage`、`.cache`；`.git` 保留 |
+| 排除规则 | 高级折叠 | Web UI「全量打包（不排除任何目录）」**默认开启**（`fullMode = true`，v2.2 ADR-0027）；取消勾选或 CLI 未传 `--full` 时排除 `node_modules`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`dist`、`build`、`out`、`.next`、`coverage`、`.cache`（`.git` 保留） |
+| 工作区附加目录（v2.2，ADR-0027） | 高级折叠 | 「导出工作区附加目录」**默认开启**（`includeExtraDirs = true`）；取消勾选或 CLI 传 `--no-extra-dirs` 时仅导出主目录（`resources[0].path`） |
 | 压缩级别 | 高级折叠 | 平衡 |
 | 跨平台预检 | 高级折叠 | 开；只在有风险时主界面显示一行摘要 |
 | 附件 | 高级折叠 | 开 |
 | 机器名、校验和、并发 | 高级折叠 | 记录机器名 / 包级校验 / 自动 |
 
-**默认开启契约（v2.1，ADR-0026）**：Web UI、Host、CLI 统一默认 `attachments = true`（Host 判定 `options.attachments !== false`；高级折叠或 CLI `--no-attachments` 显式关闭），消除「与 FR-2 默认含附件矛盾」的静默丢图片/文档漂移。同时，Web UI、Host、CLI 只要会话规范化 `cwd` 命中源端已登记工作区，无论 `includeFiles` 开或关都写出 `session.workspaceKey` 与对应 `manifest.workspaces[]` 记录（真实 `workspace.title` 与原生顺序）；`includeFiles === false` 时该条目 `fileCount = 0`、`sizeBytes = 0`，不写 `workspaces/<key>/files/*`，`manifest.mode = 'sessions'`（G-5）。
+- **默认开启契约（v2.1，ADR-0026；v2.2 扩展，ADR-0027）**：Web UI、Host、CLI 统一默认 `attachments = true`（Host 判定 `options.attachments !== false`；高级折叠或 CLI `--no-attachments` 显式关闭），消除「与 FR-2 默认含附件矛盾」的静默丢图片/文档漂移。Web UI 导出页「高级选项」下的「全量打包（不排除任何目录）」与「导出工作区附加目录」均默认开启（`fullMode = true`、`includeExtraDirs = true`）；底层 `scanWorkspace` 未传 `options.full` 时仍保持默认排除集契约，CLI/命令通道支持 `--full` / `--no-full` 与 `--extra-dirs` / `--no-extra-dirs`。同时，Web UI、Host、CLI 只要会话规范化 `cwd` 命中源端已登记工作区（含主目录、附加目录与 `sessionIds` 精确归属），无论 `includeFiles` 开或关都写出 `session.workspaceKey` 与对应 `manifest.workspaces[]` 记录（真实 `workspace.title` 与原生顺序）；`includeFiles === false` 时该条目 `fileCount = 0`、`sizeBytes = 0`，不写 `workspaces/<key>/files/*`（及附加目录文件），`manifest.mode = 'sessions'`（G-5）。
 
 ### FR-5 打包执行与进度（v1.9 恢复进度与取消，ADR-0021）
 
@@ -440,11 +443,12 @@
 - **空工作区**：包内无会话的工作区也登记并还原文件（结果标注「暂无对话」）。`_ungrouped` 是会话落点保留目录，不是工作区；仅工作区/空工作区包不因它产生空工作区登记。
 - **结构化文件引用**：`deliverables/presented` 的 `files[].path` 改写为**工作区相对 POSIX 路径**，目标机可点击打开；`tool/call`、`tool/result`（与 `tool/result` 同词表的 `tool/ptc-dispatch`）的 `data.meta.cwd` 映射到目标会话 cwd（ADR-0017 补充；`deliverables` 改为相对 POSIX 的现行口径见 ADR-0025）。历史消息正文、工具 `arguments` 与结果 `message`/stdout/stderr 不改（VERBATIM、E-1）。
 - **工作目录事件**：`working-directory/change`（兼容 0.2.x）与 `workspace-root/change`（0.3.0+）的 `data.cwd` 均随 cwd 映射改写；`workspace-root/change.data.host` 的本地化见下。
-- **环境本地化跨客户端统一生效（v2.0，ADR-0025；Gap G-1）**：凡**跨客户端/重定位导入**——源与目标平台不同、安装形态/客户端/实例/`DSH_HOME`/机器不同，或目标落点或工作目录与源路径不同（含同 OS 跨机器如 Windows 台式机 → Windows 笔记本、同机换目录/换 `DSH_HOME`）——一律：
+- **环境本地化跨客户端统一生效（v2.0，ADR-0025；v2.2 补充 `environment/change`，ADR-0027；Gap G-1）**：凡**跨客户端/重定位导入**——源与目标平台不同、安装形态/客户端/实例/`DSH_HOME`/机器不同，或目标落点或工作目录与源路径不同（含同 OS 跨机器如 Windows 台式机 → Windows 笔记本、同机换目录/换 `DSH_HOME`）——一律：
   1. 剥离 `workspace-root/change.data.host`，回落目标本机执行，不把 `host.cwd` 当本机路径；不再以 `source.platform !== targetPlatform` 为唯一条件；
   2. 把源机 `permission/preset = 'auto'` 及伴随的 `sandbox/mode = 'danger-full-access'`、`approval/policy = 'never'` 归一化为 `permission/preset = 'workspace-write'`、`sandbox/mode = 'workspace-write'`、`approval/policy = 'ask'`（仅三件套一同按上述值归一化；非 `auto` 的显式用户策略不改）；
-  3. `repair` 对已导入会话沿用同一本地化口径（既有 `repair` 修复 `data.cwd` 的行为保持；host 字段/机制以 ADR-0017 补充与 ADR-0024 为基础由 ADR-0025 扩展触发条件；不再有“同 OS 跨机不处理”的例外）。
-  4. 唯一不触发“跨客户端/重定位”的情形是源与目标在同一客户端/同一实例/同一机器/同一 `DSH_HOME` 且落点/工作目录完全等价（原生原地场景），此时可保持字节保真。
+  3. 重绑 `environment/change.data.id`（L-5）为目标工作区 `defaultEnvironmentId`（无归属 `_ungrouped` 会话重绑为新生成的本地 UUID）；
+  4. `repair` 对已导入会话沿用同一权限与路径本地化口径，保留本机 `data.host` 与 `environment/change.data.id` 原值不改写。
+  5. 唯一不触发“跨客户端/重定位”的情形是源与目标在同一客户端/同一实例/同一机器/同一 `DSH_HOME` 且落点/工作目录完全等价（原生原地场景），此时可保持字节保真。
 - **权限状态（保留 v1.7 口径并扩展）**：源机器 `auto` 预设统一按上条归一化（不再只对跨 OS 生效），保证目标 profile 可恢复会话；三件套目标值见上。
 - **置顶与归档状态恢复（v2.0，ADR-0025；v2.1 互斥合并，ADR-0026；Gap G-3）**：导入端按 manifest 的 `sessions[].pinned` / `.archived`（缺省 `false`）恢复导入会话在目标 `storages/workspace.json` 的 `global.pinnedSessionIds` / `global.archivedSessionIds` 归属。遵守 `@deepseek-ai/dsh-workspace` 不变量：两个集合互斥（归档会话移除置顶，但保留在 `workspace.sessionIds` 中）。**仅对本次实际写入（`action ∈ {'import', 'overwrite'}`）的会话 ID 集合更新**：`archived === true` → 加入 `archivedSessionIds` 并从 `pinnedSessionIds` 移除（即使输入同时为 `true` 也以 `archived` 为准）；否则 `pinned === true` → 加入 `pinnedSessionIds` 并从 `archivedSessionIds` 移除；否则均移除。`action === 'skip'` 的既有会话及目标机其它无关会话**绝对不动**，绝不清空/改写其状态。Host 与 CLI 共享纯 Node 合并原语，CLI 走 `<file>.tmp-<pid>-<uuid>` + `rename` 原子替换。旧包无这两个字段按缺省 `false` 导入；新包旧宿主/旧导入器不得因未知字段拒绝（§5 双向兼容）。失败/回滚遵循 FR-11 的原子提交与备份语义。
 - **SQLite 会话边界**：仅支持导入/覆盖默认 JSONL 会话；SQLite 托管会话在预览中标为不可覆盖（`sqlite-storage`），`skip` 不写孤儿文件，`overwrite` 在写盘前拒绝（ADR-0024）；新会话仍写 JSONL，由目标宿主懒迁移为 SQLite。
@@ -642,7 +646,8 @@ attachments/
   v1/files/<xx>/<hash>/<文件名>
 workspaces/
   <workspace-key>/
-    files/...            # 工作区文件与目录骨架（目录条目以 / 结尾；工作区元数据记在 manifest.json）
+    files/...            # 工作区主目录文件与目录骨架（目录条目以 / 结尾；工作区元数据记在 manifest.json）
+    extra/<index>/files/... # 可选：DSH 0.4.0+ 多目录工作区的附加目录文件（由 extraDirectories 描述，v2.2）
 ```
 
 ### 5.2 `manifest.json`（v2）关键字段
@@ -685,13 +690,23 @@ workspaces/
       "fileCount": 128,
       "sizeBytes": 45678901,
       "excluded": ["node_modules"],
-      "root": "workspaces/ws-1/files"
+      "root": "workspaces/ws-1/files",
+      "extraDirectories": [
+        {
+          "index": 0,
+          "title": "shared-lib",
+          "sourcePath": "F:\\PersonalProjects\\shared-lib",
+          "fileCount": 12,
+          "sizeBytes": 20480,
+          "root": "workspaces/ws-1/extra/0/files"
+        }
+      ]
     }
   ]
 }
 ```
 
-> 注：`manifest.workspaces[].mapping` 为可选字段（供兼容与扩展预留）；当前实现将工作区元数据直接写入 `manifest.json`，不在包内额外生成 `meta.json` / `mapping.json`。
+> 注：`manifest.workspaces[].mapping` 与 `manifest.workspaces[].extraDirectories` 为可选字段（供兼容与多目录扩展使用，`SCHEMA_VERSION = 2` 不变；不含 `extraDirectories` 的旧包与旧导入器忽略未知字段/额外路径前缀均双向兼容）。当前实现将工作区元数据直接写入 `manifest.json`，不在包内额外生成 `meta.json` / `mapping.json`。
 
 #### 5.2.1 `manifest.sessions[]` 可选字段（v2.0 新增/明确，ADR-0025）
 
@@ -843,15 +858,19 @@ workspaces/
 
 ---
 
-## 附录：ADR 索引指针与版本演进史（v0.2–v2.1）
+## 附录：ADR 索引指针与版本演进史（v0.2–v2.2）
 
 ### ADR 决策真源
 
-完整 ADR 速查索引、决策背景、取舍与后果统一维护在 [docs/DECISIONS.md](DECISIONS.md)（避免双份维护漂移）；本版核心架构决策见 `ADR-0025` 与 `ADR-0026`。
+完整 ADR 速查索引、决策背景、取舍与后果统一维护在 [docs/DECISIONS.md](DECISIONS.md)（避免双份维护漂移）；本版核心架构决策见 `ADR-0025`、`ADR-0026` 与 `ADR-0027`。
 
-### 版本演进史（v0.2–v2.1）
+### 版本演进史（v0.2–v2.2）
 
-> 历史演进记录（由正文顶部迁至此处，内容保留原貌）：v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013/0014/0015 驱动；v1.3/v1.4 由 ADR-0016 B1/B2 驱动；v1.5/v1.6/v1.7 由 ADR-0017 系列驱动；v1.8 由 ADR-0019/0020 驱动；v1.9 由 ADR-0021/0022 驱动；v1.10 由 ADR-0024 驱动；v2.0 由 ADR-0025 驱动；v2.1 由 ADR-0026 驱动。
+> 历史演进记录（由正文顶部迁至此处，内容保留原貌）：v1.0 冻结于 2026-11-10；v1.2 由 ADR-0013/0014/0015 驱动；v1.3/v1.4 由 ADR-0016 B1/B2 驱动；v1.5/v1.6/v1.7 由 ADR-0017 系列驱动；v1.8 由 ADR-0019/0020 驱动；v1.9 由 ADR-0021/0022 驱动；v1.10 由 ADR-0024 驱动；v2.0 由 ADR-0025 驱动；v2.1 由 ADR-0026 驱动；v2.2 由 ADR-0027 驱动。
+
+### v2.2（相对 v2.1，2026-04，ADR-0027）
+
+- **DSH `0.4.0-rc.1` 宿主适配与多目录工作区**：① `engines.dsh` 放宽为 `>=0.2.0 <0.5.0`（适配启动期 `semver.satisfies` 硬门禁，插件版本保持 `0.4.0`）；② `workspace` 存储域升级支持 v3（`tables.workspaces` + `tables.environments`，`compatibleVersions: [2]`），主目录始终完整迁移，附加目录作为可选导出项（Web UI「高级选项 → 导出工作区附加目录」默认 `true`，CLI/命令支持 `--extra-dirs` / `--no-extra-dirs`），`.dshpack` 维持 `SCHEMA_VERSION = 2` 并新增可选 `manifest.workspaces[].extraDirectories` 与 `workspaces/<key>/extra/<index>/files/...`；③ `KNOWN_SESSION_EVENT_TYPES` 新增第 66 种事件 `environment/change`，归类 `LOCALIZE_ENV`（`L-5`），导入重绑为目标工作区 `defaultEnvironmentId`（`_ungrouped` 会话重绑为新本地 UUID，`repair` 保留原值），汇总更新为 `REMAP_PATH 6 + LOCALIZE_ENV 4 + BOUNDARY_EXCLUDE 2 + VERBATIM 54 = 66`；④ Web UI 导出页「高级选项 → 全量打包（不排除任何目录）」默认勾选（`fullMode = true`，底层 `scanWorkspace` 默认排除集契约保持不变，CLI 支持 `--full` / `--no-full`）；⑤ 跳过 JSONL `~deleting-` 删除残留目录。
 
 ### v2.1（相对 v2.0，2026-12-23，ADR-0026）
 

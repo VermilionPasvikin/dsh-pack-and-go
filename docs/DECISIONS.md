@@ -36,6 +36,7 @@
 | ADR-0024 | DSH 0.3.0 兼容边界：引擎范围、工作目录事件、origin 谱系与 SQLite 存储 | Accepted | `package.json`、`core/session-rewrite`、`core/import-pack`、`host/rebuild`、`host/commands`、`cli`、`client` |
 | ADR-0025 | 需求规格 v2.0 重构：目标机原生等价性模型、未分组/置顶归档/CLI 对齐与规格自演进契约 | Accepted | docs/SPEC.md、后续 DESIGN/UPSTREAM-COMPAT/core/cli |
 | ADR-0026 | 交互理解成本与跨平台体验优化：导出智能联动、自动预览、接力谱系与权限矩阵补强 | Accepted | docs/SPEC.md、docs/DESIGN.md、后续 core/host/cli/client |
+| ADR-0027 | 适配 DSH 0.4.0 工作区环境模型（workspace v3 多目录）、`environment/change` 会话事件与导出高级选项默认值 | Accepted | `package.json`、`docs/SPEC.md`、`core/*`、`host/*`、`cli/*`、`client/*`、`scripts/*` |
 
 ---
 
@@ -997,3 +998,45 @@ DESIGN §4/§4.1、fix-0.3.0-rc.1.md、DEVLOG 179–182。
 - 风险：`G-5` / `G-6` 关闭前，`0.4.0` 的现行行为与本 ADR 不一致属已登记差项，不得据此宣称验收通过；`ADR-0014` 决策 10 的原文保持只读，其修订以本 ADR 为唯一依据。
 
 **关联**：ADR-0002、ADR-0003、ADR-0005、ADR-0006、ADR-0007、ADR-0014（决策 10 由本 ADR 修订）、ADR-0015、ADR-0016（由本 ADR 扩展）、ADR-0017 及补充一/补充二、ADR-0019、ADR-0020、ADR-0021、ADR-0022、ADR-0023、ADR-0024、ADR-0025；`SPEC.md v2.1` §1.2.1、FR-2/4/7/9/10/11/14、NFR-5、§6.4.3、§8 `G-5`/`G-6` 与附录；`DESIGN.md` §3/§4/§5/§6/§7/§8；DEVLOG 193、194。
+
+---
+
+## ADR-0027 · 适配 DSH 0.4.0 工作区环境模型（workspace v3 多目录）、`environment/change` 会话事件与导出高级选项默认值（2026-04，Accepted）
+
+**背景**：DSH 宿主发布 `0.4.0-rc.1`（release `dsh-v0.4.0-rc.1`）。按 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) 执行 D0–D3 巡检与防线 ① 静态差集扫描（`check-upstream` 检出 17 个监控包 147 个文件变更，`audit-context --target 0.4.0-rc.1` 扫描 398 个依赖包）后，确认以下契约与上下文结构变化：
+
+1. **宿主启动兼容性硬门禁**：`@deepseek-ai/dsh-app-boot@0.4.0-rc.1` 新增启动期 `semver.satisfies(hostVersion, manifest.engines.dsh, { includePrerelease: true })` 预检。现行 `engines.dsh: ">=0.2.0 <0.4.0"` 会被判定不兼容，导致插件在启动期被禁用并被 `dsh plugin add` 拒绝。
+2. **工作区多目录环境模型与 `storages/workspace.json` v2 → v3**：`@deepseek-ai/dsh-workspace@0.4.0-rc.1` 移除 Host `Workspace` 实体上的 `.path` 属性，改为 `Workspace.defaultEnvironmentId` 指向 `ctx.workspaceRegistry.environments`（`EnvironmentStore`）。落盘结构升至 `unit: { name: 'workspace', version: 3 }`（`compatibleVersions: [2]`）：`tables.workspaces[wsId]` 仅存 `{ title, defaultEnvironmentId, sessionIds, createdAt, updatedAt }`（无 `path` 字段）；`tables.environments[envId]` 存 `{ resources: [{ kind: 'dir', path: mainDir }, ...extraDirs], createdAt, updatedAt }`。同时 `WorkspaceEntity.attachSession(sessionId)` 在会话已归属于其它工作区时会抛 `WorkspaceSessionOwnedError`。
+3. **新增第 66 种持久化会话事件 `environment/change`**：`@deepseek-ai/dsh-session-environment@0.4.0-rc.1` 新增 `'environment/change': { id: EnvironmentId }`（`zod.object({ id: zod.string().min(1) }).nullable()`）。`followedAtTurnStart` 仅在会话尚无 `environment/change` 状态时回退绑定工作区 `defaultEnvironmentId`；若迁移会话携带源机 `EnvironmentId`，导入后会产生悬空 ID。
+4. **JSONL 删除残留目录中缀**：`@deepseek-ai/dsh-session-persistence-jsonl@0.4.0-rc.1` 删除会话时先将目录重命名为包含 `~deleting-` 中缀（`DELETION_RESIDUE_INFIX`）的临时目录再清理。
+5. **导出高级选项默认值优化（用户确认）**：在多语言/自定义构建产物工作区场景下，默认排除 `node_modules` 等目录常导致迁移不完整；同时工作区附加目录需要提供显式可开关的导出选项且默认勾选。
+
+**决定**
+
+1. **宿主引擎范围（A3）**：`package.json` 的 `engines.dsh` 从 `">=0.2.0 <0.4.0"` 放宽为 **`">=0.2.0 <0.5.0"`**，保留 `0.2.x` / `0.3.x` 兼容并容纳 `0.4.x` 及其预发布；插件 `package.json` 的 `"version": "0.4.0"` 保持不变（升版留待后续独立发版流程）。
+2. **工作区存储域 v2 → v3 与多目录迁移契约（A1）**：
+   - 主目录（`resources[0].path`）始终完整迁移；
+   - 附加目录（`resources[1..].path`）作为可选导出项：在 Web UI 导出页「高级选项」下新增复选框「导出工作区附加目录」（`en: 'Export workspace extra folders'`），**默认勾选（`true`）**；CLI / 命令通道支持 `--extra-dirs` 与 `--no-extra-dirs`（默认开启）；
+   - 保持 `.dshpack` `SCHEMA_VERSION = 2` 不升级：在 `manifest.workspaces[i]` 新增可选字段 `extraDirectories?: Array<{ index, title, sourcePath, fileCount, sizeBytes, root }>`，附加目录文件打包在 `workspaces/<key>/extra/<index>/files/...`；旧版导入器忽略未知字段与额外前缀仍可读取主目录与会话，新版导入器兼容不含 `extraDirectories` 的历史包；
+   - 导入端 `workspace-state.js` 兼容读取 v2 / v3 存储结构；写入时若原文件显式为 v2 则保持 v2 写回，否则统一按原生 v3（`tables.workspaces` + `tables.environments`，不写 `path`）写入；Host 侧通过 `readHostWorkspaceDirectories` 兼容新旧宿主 API，并在 `attachSession` / `repairWorkspaceGrouping` 中避免跨工作区重复认领触发 `WorkspaceSessionOwnedError`。
+3. **会话事件 `#66 environment/change` 归类 `LOCALIZE_ENV`（A2）**：
+   - 归入 `SPEC.md §1.2.1` 的 `L-5`（`LOCALIZE_ENV`）及 `§1.2.4` 事件表第 17 行；事件计数公式更新为 `REMAP_PATH 6 + LOCALIZE_ENV 4 + BOUNDARY_EXCLUDE 2 + VERBATIM 54 = 66`；
+   - 跨机/重定位导入时，将 `environment/change.data.id` 重绑为目标工作区的 `defaultEnvironmentId`（Host 在 `registerWorkspaces` 后如宿主新分配 ID 与落盘预填值不同则原子校准；CLI 预先分配并与 v3 `workspace.json` 单遍对齐）；
+   - 无归属工作区（`_ungrouped`）的会话重绑为新生成的本地 `crypto.randomUUID()`（满足宿主 `zod.string().min(1)` 且零源端 ID 残留）；
+   - 同机 `repair` 原地修复时保留 `environment/change.data.id` 原样不改写。
+4. **Web UI 高级选项「全量打包」默认值（A1）**：Web UI 导出页「高级选项 → 全量打包（不排除任何目录）」（`fullMode`）改为**默认勾选（`true`）**；底层 `src/core/scan.js` 的 `resolveExclusions(options = {})` 在未传 `options.full` 时仍保持 `DEFAULT_EXCLUDED_DIRS` 契约，CLI / 命令回退支持 `--full` 与 `--no-full`。
+5. **JSONL 删除残留过滤**：Host `scanExistingSessionIds` 与 CLI `listSessions` / `cmdRepair` 扫描 `sessions/` 时跳过目录名含 `~deleting-` 的残留项。
+
+**选项与取舍**
+
+- 选「`SCHEMA_VERSION = 2` 上增加可选 `extraDirectories` 与 `extra/<index>/files/` 前缀」而非升 `SCHEMA_VERSION = 3`：保持历史 0.2.x/0.3.x/0.4.x 包双向兼容契约，不打破旧版导入器读取主目录与会话的能力。
+- 选「`environment/change` 归入 `LOCALIZE_ENV` 并绑定目标 `defaultEnvironmentId`」而非 `VERBATIM` 原样保留或直接删除事件：`VERBATIM` 会留下源机悬空 `EnvironmentId` 导致 `followedAtTurnStart` 跳过工作区默认环境绑定；直接删除则丢失事件历史语义；重绑为目标 `defaultEnvironmentId` 可让导入会话在目标机立即解析附加目录且无源机 ID 残留。
+- 选「Web UI 默认 `fullMode = true` 而底层 `resolveExclusions` 保持默认排除集」：既满足用户对开箱完整迁移的确认，又保持 `scan.js` 既有单元测试契约与 CLI 向后兼容行为。
+
+**后果**
+
+- `docs/SPEC.md` 升版至 **v2.2**，防线 ① `audit-context.mjs --target 0.4.0-rc.1` 差集归零；
+- 三大维护期兼容契约不变：`.dshpack` `SCHEMA_VERSION = 2` 双向兼容；CLI 既有命令/参数、`/api/mover/exec` 既有 `action` 与 `E_*` 错误码只增不删不改义；零外部运行时依赖；
+- `audit-runtime-home.mjs` 需同步扩展检查 v3 `tables.environments[*].resources[*]` 路径合法性与金丝雀残留；`cross-pack-fixture.mjs` 与 `run-host-boot.mjs` 需升级为多目录 + `environment/change` 夹具以持续护航。
+
+**关联**：ADR-0024、ADR-0025、ADR-0026；`SPEC.md v2.2` §1.2/FR-2/3/4/7/8/14/§5/§6；`docs/compat/reports/detect-0.4.0-rc.1.md`、`docs/compat/reports/fix-0.4.0-rc.1.md`；DEVLOG 204–207。

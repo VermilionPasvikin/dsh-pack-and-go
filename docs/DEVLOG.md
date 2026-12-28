@@ -531,3 +531,19 @@
 - 修复前 3 条新增回归单测均精准失败；修复后 `npm run check`、`git diff --check` 与全量离线测试 `424 tests / 401 pass / 0 fail / 23 skipped` 全部通过。
 
 **状态**：Phase 3 验收收口完成，工作区干净（未 `git push`）。
+
+---
+
+## 204 · 2026-04 · 追加 ADR-0027 并升版 SPEC v2.2 适配 DSH 0.4.0 多目录工作区与 environment/change
+
+**背景**：DeepSeek Harness 宿主发布 `0.4.0-rc.1`（release `dsh-v0.4.0-rc.1`）。按 Trigger A 跑完 D0–D3 与防线 ①（`check-upstream` 17 包 / 147 变更文件，`audit-context --target 0.4.0-rc.1` 扫描 398 包检出 1 个未归类事件 `environment/change` 及 `workspace` 存储域 v2→v3）后，按轨道 β 五步闭环顺序先完成第 1–4 步（文档先于实现）。
+
+**变更**
+- `docs/DECISIONS.md`：顶部索引与文末追加 `ADR-0027`，固化用户确认的三项决策（`engines.dsh >=0.2.0 <0.5.0` 插件版本维持 `0.4.0`；`workspace` v3 主目录完整迁移 + 可选附加目录 `extraDirectories` 且 Web UI 高级选项「导出工作区附加目录」与「全量打包」默认勾选；`environment/change` 归类 `LOCALIZE_ENV` 重绑目标 `defaultEnvironmentId` / 未分组新 UUID、`repair` 保留原值；跳过 `~deleting-` JSONL 删除残留目录）。
+- `docs/SPEC.md`：升版 `v2.1 → v2.2`（§1.2.1 更新 `R-3~R-7`/`B-1` 并新增 `L-5`，§1.2.2 更新 `workspace` v3 描述，§1.2.4 插入 `#17 environment/change` 并更新公式为 `REMAP_PATH 6 + LOCALIZE_ENV 4 + BOUNDARY_EXCLUDE 2 + VERBATIM 54 = 66`；更新 FR-4/FR-8、§5.1/§5.2 `extraDirectories` 与附录 `v2.2`）。
+- `AGENTS.md`、`README.md`、`docs/INDEX.md`：同步 SPEC 版本指针至 `v2.2` 与 `ADR-0001~0027`；基线快照指针暂维持 `0.3.0-rc.4` 待 Step 4 冻结。
+
+**验证**
+- `npm run check` 与 `node scripts/compat/audit-context.mjs --target 0.4.0-rc.1`（见提交前实测输出）。
+
+**状态**：轨道 β 第 1–4 步完成，静态上下文差集归零；下一步进入 Step 2 源码适配（未 `git push`）。
