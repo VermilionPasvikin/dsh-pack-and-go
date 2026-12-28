@@ -571,3 +571,19 @@
 - `npm run check` 与全量离线测试（见提交前实测输出）。
 
 **状态**：Step 2 完成；下一步进入 Step 3 探测、审计与 CI 夹具增强（未 `git push`）。
+
+---
+
+## 206 · 2026-04 · 增强 macOS 宿主探测、v3 运行时审计与跨平台多目录 CI 夹具
+
+**背景**：配合 DSH `0.4.0-rc.1` 巡检与后续 R4/R5 真机回归，补齐 macOS 桌面版 CLI 探测路径、防线 ② 对 `workspace.json` v3 `tables.environments` 的金丝雀检查，以及 CI 跨平台夹具的多目录 + `environment/change` 覆盖。
+
+**变更**
+- `scripts/compat/probe-host.mjs` & `scripts/ci/run-host-boot.mjs`：新增 macOS 桌面版 CLI 候选路径（`/Applications/DeepSeek Harness.app/...` 与 `~/Applications/...`）；`run-host-boot.mjs` 在 `CI` 环境下保持 `PATH` 优先，本地非 `CI` 下优先桌面端避免命中陈旧 nvm 全局包。
+- `scripts/compat/audit-runtime-home.mjs` & `tests/compat/audit-runtime-home.test.mjs`：防线 ② 额外遍历 v3 `tables.environments[*].resources[*]` 检查 `path.isAbsolute` 及 `canary`/`canaryHost` 残留，并补充正反单测。
+- `scripts/ci/cross-pack-fixture.mjs` & `scripts/ci/run-host-boot.mjs`：源端夹具升级为 v3 双目录工作区（主目录 + `ws-extra-附加库/shared/helper.js`）+ `environment/change`（`ws-canary-source-env-001`）+ 引用附加目录的 `tool/call.meta.cwd`；`run-host-boot.mjs` 新增附加目录落盘、v3 `workspace.json` 双目录 `resources` 与 `environment/change.data.id === targetEnvId` 断言。
+
+**验证**
+- `npm run check` 与全量离线测试（见提交前实测输出）。
+
+**状态**：Step 3 完成；下一步进入 Step 4 R4/R5 真机实测、冻结基线与文档/CI 联动收口（未 `git push`）。

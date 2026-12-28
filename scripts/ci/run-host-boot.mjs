@@ -40,7 +40,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import zlib from 'node:zlib'
@@ -59,18 +59,25 @@ function findDshCli() {
   const candidates = []
   if (process.env.DSH_CLI) candidates.push(process.env.DSH_CLI)
 
+  const pathCandidates = []
   const sep = process.platform === 'win32' ? ';' : ':'
   const names = process.platform === 'win32' ? ['dsh.cmd', 'dsh'] : ['dsh']
   for (const dir of (process.env.PATH ?? '').split(sep)) {
     if (!dir) continue
     for (const name of names) {
-      candidates.push(join(dir, name))
+      pathCandidates.push(join(dir, name))
     }
   }
 
-  if (process.platform === 'win32') {
+  const desktopCandidates = []
+  if (process.platform === 'darwin') {
+    desktopCandidates.push('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
+    desktopCandidates.push(
+      join(homedir(), 'Applications', 'DeepSeek Harness.app', 'Contents', 'Resources', 'runtime', 'cli', 'bin', 'dsh'),
+    )
+  } else if (process.platform === 'win32') {
     if (process.env.LOCALAPPDATA) {
-      candidates.push(
+      desktopCandidates.push(
         join(
           process.env.LOCALAPPDATA,
           'Programs',
@@ -84,8 +91,14 @@ function findDshCli() {
       )
     }
     for (const drive of ['C', 'D', 'E', 'F']) {
-      candidates.push(join(`${drive}:\\dsh`, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'))
+      desktopCandidates.push(join(`${drive}:\\dsh`, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'))
     }
+  }
+
+  if (process.env.CI) {
+    candidates.push(...pathCandidates, ...desktopCandidates)
+  } else {
+    candidates.push(...desktopCandidates, ...pathCandidates)
   }
 
   for (const candidate of candidates) {
@@ -400,12 +413,35 @@ async function main() {
     // 校验重导出包生成成功
     assert.ok(existsSync(reExportPath) && statSync(reExportPath).size > 0, '重导出包未生成')
 
-    // 校验磁盘上改写后的会话事件与工作区文件
+    // 校验磁盘上改写后的会话事件与多目录工作区文件
     const wsDirs = readdirSync(targetRoot, { withFileTypes: true }).filter((d) => d.isDirectory())
-    assert.equal(wsDirs.length, 1, `targetRoot 下工作区目录数异常: ${wsDirs.length}`)
-    const importedWsPath = join(targetRoot, wsDirs[0].name)
+    assert.ok(wsDirs.length >= 1, `targetRoot 下工作区目录数异常: ${wsDirs.length}`)
+    const mainDirEntry = wsDirs.find((d) => d.name.includes('跨平台 项目')) ?? wsDirs[0]
+    const importedWsPath = join(targetRoot, mainDirEntry.name)
     assert.ok(existsSync(join(importedWsPath, 'README.md')), '缺少工作区 README.md')
     assert.ok(existsSync(join(importedWsPath, 'src', 'app.js')), '缺少工作区 src/app.js')
+    const extraDirEntry = wsDirs.find((d) => d.name.includes('ws-extra-'))
+    assert.ok(extraDirEntry, `targetRoot 下未找到还原的工作区附加目录: ${wsDirs.map((d) => d.name).join(',')}`)
+    assert.ok(
+      existsSync(join(targetRoot, extraDirEntry.name, 'shared', 'helper.js')),
+      '缺少工作区附加目录文件 shared/helper.js',
+    )
+
+    // 校验目标 storages/workspace.json 为 v3 多目录结构
+    const wsStoragePath = join(dshHome, 'storages', 'workspace.json')
+    assert.ok(existsSync(wsStoragePath), '缺少 storages/workspace.json')
+    const wsStorage = JSON.parse(readFileSync(wsStoragePath, 'utf8'))
+    assert.equal(wsStorage.unit?.version, 3, `storages/workspace.json 应为 v3，实际=${wsStorage.unit?.version}`)
+    const wsEntry = Object.values(wsStorage.tables?.workspaces ?? {})[0]
+    assert.ok(wsEntry && typeof wsEntry.defaultEnvironmentId === 'string', 'v3 workspace 记录缺少 defaultEnvironmentId')
+    const targetEnvId = wsEntry.defaultEnvironmentId
+    const envRecord = wsStorage.tables?.environments?.[targetEnvId]
+    assert.ok(envRecord && Array.isArray(envRecord.resources), 'tables.environments 缺少对应记录')
+    assert.equal(envRecord.resources.length, 2, `environment.resources 应含 2 个目录，实际=${envRecord.resources.length}`)
+    for (const res of envRecord.resources) {
+      assert.equal(res.kind, 'dir')
+      assert.ok(existsSync(res.path), `environment resource 目录不存在: ${res.path}`)
+    }
 
     if (expectSource === 'linux' && process.platform === 'win32') {
       assert.ok(
@@ -463,6 +499,20 @@ async function main() {
         preset?.data?.preset,
         'workspace-write',
         '导入未将 auto 权限预设归一化为 workspace-write',
+      )
+
+      // ADR-0027：environment/change.data.id 必须重绑为目标工作区 defaultEnvironmentId。
+      const envChange = records.find((r) => r.type === 'environment/change')
+      assert.ok(envChange, '缺少 environment/change 事件')
+      assert.equal(
+        envChange.data?.id,
+        targetEnvId,
+        `environment/change.data.id 未重绑为目标 defaultEnvironmentId（期望=${targetEnvId}，实际=${envChange.data?.id}）`,
+      )
+      assert.equal(
+        String(envChange.data?.id ?? '').includes('ws-canary-source'),
+        false,
+        'environment/change.data.id 仍残留源金丝雀',
       )
     }
     assert.ok(verifiedMainSession, '未在目标 sessions 目录找到导入的主会话文件')

@@ -412,3 +412,61 @@ test('防线 ②：压缩会话 session.v4.jsonl.zstd（多帧）被正确解码
     removeTempRoot(fixture.root)
   }
 })
+
+test('防线 ②：v3 storages/workspace.json tables.environments 残留金丝雀被检出（退出码 1），干净重绑通过（退出码 0）', () => {
+  const dirty = createFixture()
+  const clean = createFixture()
+  try {
+    writeFileSync(
+      join(dirty.home, 'storages', 'workspace.json'),
+      JSON.stringify({
+        unit: { name: 'workspace', version: 3 },
+        global: { initialized: true, workspaceIds: ['ws-1'], archivedSessionIds: [], pinnedSessionIds: [] },
+        tables: {
+          workspaces: { 'ws-1': { title: '我的 项目', defaultEnvironmentId: 'env-1', sessionIds: [dirty.sessionId] } },
+          environments: {
+            'env-1': {
+              resources: [
+                { kind: 'dir', path: dirty.wsPath },
+                { kind: 'dir', path: join(dirty.root, `${CANARY}-extra`) },
+              ],
+            },
+          },
+        },
+      }),
+      'utf8',
+    )
+    const badCli = runCli(['--home', dirty.home, '--canary', CANARY])
+    assert.equal(badCli.status, 1)
+    assert.ok(badCli.report.violations.some((v) => v.code === 'workspace-environment-path-canary'))
+
+    const cleanExtra = join(clean.root, 'clean-extra')
+    mkdirSync(cleanExtra, { recursive: true })
+    writeFileSync(
+      join(clean.home, 'storages', 'workspace.json'),
+      JSON.stringify({
+        unit: { name: 'workspace', version: 3 },
+        global: { initialized: true, workspaceIds: ['ws-1'], archivedSessionIds: [], pinnedSessionIds: [] },
+        tables: {
+          workspaces: { 'ws-1': { title: '我的 项目', defaultEnvironmentId: 'env-1', sessionIds: [clean.sessionId] } },
+          environments: {
+            'env-1': {
+              resources: [
+                { kind: 'dir', path: clean.wsPath },
+                { kind: 'dir', path: cleanExtra },
+              ],
+            },
+          },
+        },
+      }),
+      'utf8',
+    )
+    const okCli = runCli(['--home', clean.home, '--canary', CANARY])
+    assert.equal(okCli.status, 0, `${okCli.stderr}\n${okCli.stdout}`)
+    assert.equal(okCli.report.ok, true)
+    assert.equal(okCli.report.workspacePaths.length, 2)
+  } finally {
+    removeTempRoot(dirty.root)
+    removeTempRoot(clean.root)
+  }
+})

@@ -195,8 +195,12 @@ async function main() {
     // 源工作区目录名带金丝雀前缀 `ws-canary-source`：导入后任何结构化字段（含未来未知新事件）
     // 都不得残留它；历史正文（user/message）作为 VERBATIM 对照必须完整保留源路径。
     const wsPath = join(sandbox, 'ws-canary-source', '跨平台 项目')
+    const wsExtraPath = join(sandbox, 'ws-canary-source', 'ws-extra-附加库')
+    const srcEnvId = 'ws-canary-source-env-001'
     mkdirSync(join(wsPath, 'src'), { recursive: true })
     mkdirSync(join(wsPath, 'docs'), { recursive: true })
+    mkdirSync(join(wsExtraPath, 'shared'), { recursive: true })
+    writeFileSync(join(wsExtraPath, 'shared', 'helper.js'), 'export const extraHelper = true\n', 'utf8')
     writeFileSync(join(wsPath, 'README.md'), `# Cross-Platform Fixture (${label})\n`, 'utf8')
     writeFileSync(
       join(wsPath, 'src', 'app.js'),
@@ -302,6 +306,23 @@ async function main() {
           time: 1700000002800,
           data: { turn: 1, reason: { kind: 'interrupted' } },
         },
+        {
+          type: 'environment/change',
+          seq: 8,
+          time: 1700000002900,
+          data: { id: srcEnvId },
+        },
+        {
+          type: 'tool/call',
+          seq: 9,
+          time: 1700000002950,
+          data: {
+            id: `call-extra-${label}`,
+            name: 'read',
+            arguments: JSON.stringify({ path: join(wsExtraPath, 'shared', 'helper.js') }),
+            meta: { cwd: wsExtraPath },
+          },
+        },
       ],
     )
 
@@ -379,15 +400,31 @@ async function main() {
     runCommand(binPath, ['repair', '--home', cliTargetHome, '--dry-run'], { cwd: sandbox })
     console.log('[ci-fixture] out-of-tree CLI shim export/import/repair smoke passed')
 
-    // 5. 生成带工作区文件与 side 连带会话的跨平台 `.dshpack`
+    // 5. 生成带多目录工作区文件、environment/change 与 side 连带会话的跨平台 `.dshpack`
     const fixturePackPath = join(outDir, `fixture-${label}.dshpack`)
+    const srcEnvs = new Map([
+      [
+        srcEnvId,
+        {
+          id: srcEnvId,
+          resources: [
+            { kind: 'dir', path: wsPath },
+            { kind: 'dir', path: wsExtraPath },
+          ],
+        },
+      ],
+    ])
     const deps = {
       workspaceRegistry: {
+        environments: {
+          get: (id) => srcEnvs.get(id),
+          mainDirectory: (id) => srcEnvs.get(id)?.resources?.[0]?.path,
+        },
         list: () => [
           {
             id: 'ws-ci-1',
-            path: wsPath,
             title: '跨平台 项目',
+            defaultEnvironmentId: srcEnvId,
             sessionIds: [mainId, sideId],
           },
         ],
@@ -404,7 +441,7 @@ async function main() {
               delegationDepth: 0,
             },
             sizeBytes: mainBytes.length,
-            eventCount: 8,
+            eventCount: 10,
             location: { kind: 'jsonl', path: mainFile },
           },
           {
@@ -426,10 +463,10 @@ async function main() {
       },
       dshHome: fixtureHome,
       platform: effectivePlatform,
-      dshVersion: '0.3.0-rc.4',
+      dshVersion: '0.4.0-rc.1',
     }
 
-    // 只传 mainId：验证 origin='side' 被自动 fork 连带进包
+    // 只传 mainId：验证 origin='side' 被自动 fork 连带进包，且附加目录被完整打包
     const exported = await exportAllSessions(deps, fixturePackPath, [mainId], true)
     assert.equal(exported.kind, 'success', `夹具导出失败: ${exported.text}`)
 
@@ -438,6 +475,10 @@ async function main() {
     assert.ok(
       zipEntries.includes(`sessions/${sideId}/session.v4.jsonl.zstd`),
       'side 子会话未被自动连带导出',
+    )
+    assert.ok(
+      zipEntries.includes('workspaces/ws-1/extra/0/files/shared/helper.js'),
+      '缺少工作区附加目录文件 workspaces/ws-1/extra/0/files/shared/helper.js',
     )
     assert.equal(
       zipEntries.some((name) => name.includes('escape-link') || name.includes('outside-secret')),

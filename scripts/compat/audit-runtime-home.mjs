@@ -431,7 +431,31 @@ export function scanSourceResidue(options = {}) {
       }
       for (const child of Object.values(value)) collect(child)
     }
-    if (parsed !== undefined) collect(parsed)
+    if (parsed !== undefined) {
+      collect(parsed)
+      // DSH 0.4.0 v3 workspace.json：额外检查 tables.environments[*].resources[*].path
+      const environments = parsed?.tables?.environments
+      if (environments && typeof environments === 'object') {
+        for (const [envId, env] of Object.entries(environments)) {
+          const resources = Array.isArray(env?.resources) ? env.resources : []
+          for (const res of resources) {
+            if (!res || typeof res !== 'object') continue
+            if ((res.kind === 'dir' || res.kind === undefined) && typeof res.path === 'string') {
+              workspacePaths.push({ path: res.path, title: null, environmentId: envId, kind: res.kind ?? 'dir' })
+              if (!path.isAbsolute(res.path)) {
+                addViolation(null, null, 'storage', 'workspace-environment-path-not-absolute', { envId, path: res.path })
+              }
+              if (canary && res.path.includes(canary)) {
+                addViolation(null, null, 'storage', 'workspace-environment-path-canary', { envId, path: res.path })
+              }
+              if (canaryHost && res.path.includes(canaryHost)) {
+                addViolation(null, null, 'storage', 'workspace-environment-host-canary', { envId, path: res.path })
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   const verbatimCanary = {

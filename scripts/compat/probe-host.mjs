@@ -20,6 +20,7 @@
 
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 function runVersion(candidate) {
@@ -61,6 +62,11 @@ function candidates() {
   // 常见盘符下的安装位置
   for (const drive of process.platform === 'win32' ? ['C', 'D', 'E', 'F'] : []) {
     list.push(join(`${drive}:\\dsh`, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'))
+  }
+  // macOS 桌面版自带 CLI（优先于系统 PATH 中的陈旧全局包）
+  if (process.platform === 'darwin') {
+    list.push('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
+    list.push(join(homedir(), 'Applications', 'DeepSeek Harness.app', 'Contents', 'Resources', 'runtime', 'cli', 'bin', 'dsh'))
   }
 
   for (const name of process.platform === 'win32' ? ['dsh.cmd', 'dsh'] : ['dsh']) {
