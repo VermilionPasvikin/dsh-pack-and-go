@@ -275,14 +275,20 @@ async function main() {
           },
         },
         {
-          type: 'turn/start',
+          type: 'environment/change',
           seq: 4,
+          time: 1700000002450,
+          data: { id: srcEnvId },
+        },
+        {
+          type: 'turn/start',
+          seq: 5,
           time: 1700000002500,
           data: { turn: 1 },
         },
         {
           type: 'user/message',
-          seq: 5,
+          seq: 6,
           time: 1700000002600,
           surfaceOp: 'append',
           data: {
@@ -293,8 +299,14 @@ async function main() {
           },
         },
         {
+          type: 'workspace-root/change',
+          seq: 7,
+          time: 1700000002650,
+          data: { cwd: join(wsExtraPath, 'shared') },
+        },
+        {
           type: 'deliverables/presented',
-          seq: 6,
+          seq: 8,
           time: 1700000002700,
           data: {
             files: [{ path: appFilePath, title: 'app.js' }],
@@ -302,26 +314,9 @@ async function main() {
         },
         {
           type: 'turn/end',
-          seq: 7,
+          seq: 9,
           time: 1700000002800,
           data: { turn: 1, reason: { kind: 'interrupted' } },
-        },
-        {
-          type: 'environment/change',
-          seq: 8,
-          time: 1700000002900,
-          data: { id: srcEnvId },
-        },
-        {
-          type: 'tool/call',
-          seq: 9,
-          time: 1700000002950,
-          data: {
-            id: `call-extra-${label}`,
-            name: 'read',
-            arguments: JSON.stringify({ path: join(wsExtraPath, 'shared', 'helper.js') }),
-            meta: { cwd: wsExtraPath },
-          },
         },
       ],
     )

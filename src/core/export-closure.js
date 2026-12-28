@@ -8,6 +8,7 @@
  * 闭包顺序固定：scan → preflight →（调用方）pack-sessions → pack-workspaces → verify → done。
  */
 
+import { realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
@@ -36,7 +37,16 @@ function closureFailure(message) {
  * @returns {string}
  */
 export function exportPathKey(value, platform) {
-  let key = String(value ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+  let raw = String(value ?? '')
+  // macOS `/tmp` -> `/private/tmp` 等符号链接归一：目录存在时按 realpath 比较，避免同一工作区被重复导出为 ws-2。
+  if (raw.length > 0 && platform !== 'win32') {
+    try {
+      raw = realpathSync(raw)
+    } catch {
+      // 路径不存在（如跨平台模拟或 P1-4 缺失工作区）时回退原字符串。
+    }
+  }
+  let key = raw.replace(/\\/g, '/').replace(/\/+$/, '')
   if (key.length === 0) key = '/'
   return platform === 'win32' ? key.toLowerCase() : key
 }

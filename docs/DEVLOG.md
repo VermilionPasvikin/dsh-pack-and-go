@@ -587,3 +587,21 @@
 - `npm run check` 与全量离线测试（见提交前实测输出）。
 
 **状态**：Step 3 完成；下一步进入 Step 4 R4/R5 真机实测、冻结基线与文档/CI 联动收口（未 `git push`）。
+
+---
+
+## 207 · 2026-12-28 · 修复 POSIX 符号链接工作区重复打包与跨平台夹具 v4 事件序
+
+**背景**：在真实 macOS DeepSeek Harness `0.4.0-rc.1` 宿主上执行 R4（`cross-pack-fixture` + `run-host-boot` + 防线 ②/③）与 R5（Headless Chrome CDP Web UI 冒烟）实测时，捕获到 2 处真实问题。
+
+**变更**
+- `src/core/export-closure.js`：`exportPathKey` 在非 `win32` 环境下对现存路径执行 `realpathSync` 归一（不存在路径回退原字符串），修复 macOS `/tmp` 与 `/private/tmp` 符号链接导致同一工作区被重复打包为 `ws-1` / `ws-2` 的缺陷。
+- `tests/unit/commands.test.mjs`：新增 POSIX 符号链接工作区去重回归单测（`{ skip: process.platform === 'win32' }`），断言 `workspaceRegistry` 注册 `real-ws`、`header.cwd` 为 `link-ws` 时仅产出单一 `ws-1`。
+- `scripts/ci/cross-pack-fixture.mjs`：修正合成会话事件顺序（将 `environment/change` 置于 `turn/start` 之前，附加目录路径改用合法 `workspace-root/change`），通过 DSH `0.4.0-rc.1` `decodeStoredLog` 严格校验。
+
+**验证**
+- `npm run check` 与全量离线/联网测试（见提交前实测输出）；
+- R4 真机 `run-host-boot`：`runtime-audit OK: residueCount=0 violations=0 exemptedGaps=0 unclassifiedFiles=0 files=77`；`OK (darwin, source=darwin, listed=3, sessionsOnDisk=3)`；
+- R5 真机 Headless Chrome CDP：CSS 变量、`fullMode` & `extraDirs` 默认 `checked: true`、导出 → 自动预览（含 `含 1 个附加目录`）→ 导入闭环通过，`consoleErrors: []`、`exceptions: []`。
+
+**状态**：代码修复与回归测试完成；下一步冻结 `0.4.0-rc.1` 基线并收编报告与全库联动文档（DEVLOG 208，未 `git push`）。

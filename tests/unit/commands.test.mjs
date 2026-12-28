@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import zlib from 'node:zlib'
-import { mkdtemp, rm, mkdir, stat, writeFile, readFile, readdir } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, stat, writeFile, readFile, readdir, symlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1522,4 +1522,57 @@ test('ADR-0027：repairWorkspaceGrouping 适配无 .path 工作区且不跨工�
   })
   assert.equal(ok, true)
   assert.deepEqual(attached, [{ ws: 'w2', id: 's-orphan' }])
+})
+
+test('ADR-0027：POSIX 符号链接工作区（如 /tmp → /private/tmp）导出时去重为单一 ws-1', { skip: process.platform === 'win32' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-symlink-dedup-'))
+  try {
+    const srcHome = join(dir, 'home')
+    const realWs = join(dir, 'real-ws')
+    const linkWs = join(dir, 'link-ws')
+    const outPath = join(dir, 'out.dshpack')
+    await mkdir(realWs, { recursive: true })
+    await writeFile(join(realWs, 'README.md'), '# symlink dedup\n')
+    await symlink(realWs, linkWs)
+
+    const sessionBytes = makeSessionBytes('s-symlink-1', linkWs)
+    const sDir = sessionDir(join(srcHome, 'sessions'), linkWs, 's-symlink-1')
+    await mkdir(sDir, { recursive: true })
+    const sessionFile = join(sDir, 'session.v4.jsonl.zstd')
+    await writeFile(sessionFile, sessionBytes)
+
+    const env = { id: 'env-real-1', resources: [{ kind: 'dir', path: realWs }] }
+    const deps = {
+      dshHome: srcHome,
+      platform: process.platform,
+      dshVersion: '0.4.0-rc.1',
+      workspaceRegistry: {
+        list: () => [{ id: 'ws-real', title: 'Real WS', defaultEnvironmentId: 'env-real-1', sessionIds: ['s-symlink-1'] }],
+        environments: {
+          get: (id) => (id === 'env-real-1' ? env : undefined),
+          mainDirectory: (id) => (id === 'env-real-1' ? env.resources[0].path : undefined),
+        },
+      },
+      sessionPersistence: {
+        list: async () => [
+          {
+            header: { id: 's-symlink-1', cwd: linkWs, createdAt: 1700000000000 },
+            sizeBytes: sessionBytes.length,
+            location: { kind: 'jsonl', path: sessionFile },
+          },
+        ],
+      },
+    }
+
+    const res = await exportAllSessions(deps, outPath, [], true, { includeExtraDirs: true })
+    assert.equal(res.kind, 'success', res.text)
+    const zip = readZip(await readFile(outPath))
+    const manifestEntry = zip.entries.find((e) => e.name === 'manifest.json')
+    assert.ok(manifestEntry, 'manifest.json 应存在')
+    const manifest = JSON.parse(manifestEntry.data.toString('utf8'))
+    assert.equal(manifest.workspaces.length, 1, `期望仅 1 个工作区，实际为 ${manifest.workspaces.length}`)
+    assert.equal(manifest.workspaces[0].key, 'ws-1')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
