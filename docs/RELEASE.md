@@ -29,7 +29,7 @@
 
 ## 0. 前置条件
 
-- Node.js `^24.22.3 || >=26.13.1`；DSH `>=0.2.0 <0.4.0`（当前验证：DSH `0.3.0-rc.4`，本地 Windows 真实宿主全链路探针 + 三道完备性防线通过；检出报告 `docs/compat/reports/detect-0.3.0-rc.4.md`，无代码修复记录，17 契约包基线 `docs/compat/baseline/0.3.0-rc.4.json`；历史 `0.3.0-rc.1` 修复记录 `docs/compat/reports/fix-0.3.0-rc.1.md`；云端双平台 CI 历史全绿为 `0.3.0-rc.1` / run `49310527234`，`0.3.0-rc.4` 待 push 后复验）
+- Node.js `^24.22.3 || >=26.13.1`；DSH `>=0.2.0 <0.5.0`（当前验证：DSH `0.4.0-rc.1`，本地 macOS 真实宿主全链路探针 + Headless Chrome CDP + 三道完备性防线通过；检出报告 `docs/compat/reports/detect-0.4.0-rc.1.md`、修复记录 `docs/compat/reports/fix-0.4.0-rc.1.md`，17 契约包基线 `docs/compat/baseline/0.4.0-rc.1.json`；历史 `0.3.0-rc.4` 基线与报告保留；云端双平台 CI 历史全绿为 `0.3.0-rc.1` / run `49310527234`，`0.4.0-rc.1` 待 push 后复验）
 - npm 已登录且能发布 `dsh-pack-and-go`：`npm whoami`
 - GitHub 已登录（后续更新 dsh-market 条目用）：`gh auth status`
 - 版本号在 `package.json`：`0.4.0`；`engines.dsh` 已声明
@@ -133,5 +133,5 @@ curl -fsSL https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json | grep -o 
 ## 7. 已知注意
 
 - 桌面 App 的 `desktop` profile 由 Electron 管理；CLI 安装后需要重启 DSH，且不要同时让 App 与 CLI 写同一 profile。
-- 市场安装与 CLI 安装走同一个 `pluginManager.installBundle`，兼容性只认 `engines.dsh`（范围 `>=0.2.0 <0.4.0`）与 `engines.node`（`^24.22.3 || >=26.13.1`）。
+- 市场安装与 CLI 安装走同一个 `pluginManager.installBundle`，兼容性只认 `engines.dsh`（范围 `>=0.2.0 <0.5.0`）与 `engines.node`（`^24.22.3 || >=26.13.1`）。
 - 仅当仓库没有 npm 包或源码不可直接安装时，才需要在收录 YAML 里加 `tarball`；本项目不需要。

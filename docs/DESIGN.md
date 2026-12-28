@@ -1,7 +1,7 @@
-# 技术设计 · dsh-pack-and-go（对齐 SPEC v2.1）
+# 技术设计 · dsh-pack-and-go（对齐 SPEC v2.2）
 
-> 本文件是 `dsh-pack-and-go` 的**唯一技术设计规范**，与 [SPEC.md](SPEC.md) **v2.1** 及 [ADR-0001 ~ ADR-0026](DECISIONS.md) 对齐。
-> 现行实现版本 `0.4.0`；`SPEC §8` 的 `G-1 ~ G-6` 是现行实现与目标的已登记差项，由 Phase 3 实现并以测试销账。本文中标注「目标设计（Phase 3，见 G-5/G-6）」的条目描述的是**规格要求的目标行为**，不代表 `0.4.0` 已经具备。
+> 本文件是 `dsh-pack-and-go` 的**唯一技术设计规范**，与 [SPEC.md](SPEC.md) **v2.2** 及 [ADR-0001 ~ ADR-0027](DECISIONS.md) 对齐。
+> 现行实现版本 `0.4.0`；`SPEC §8` 的 `G-1 ~ G-6` 已在 Phase 3（DEVLOG 198–203）全部销账；DSH `0.4.0-rc.1` 适配（工作区 v3 多目录、`extraDirectories`、`#66 environment/change` `LOCALIZE_ENV`、Web UI 高级选项默认勾选 `fullMode`/`includeExtraDirs` 与 `~deleting-` 过滤）见 `ADR-0027` 与 [fix-0.4.0-rc.1.md](compat/reports/fix-0.4.0-rc.1.md)。
 
 ---
 
@@ -681,7 +681,7 @@ stateDiagram-v2
 
 ## 9. 宿主 Cordis 服务契约与已知演进边界
 
-> 本节完整保留并更新原 `DESIGN.md` §4 已核实的 DSH Cordis 服务签名、路径来源约定与通信/进度/规划/任务注册表契约。核实历史：**2026-11-10** 用 `cordis_inspect_query` 核实于 DSH **0.2.2-rc.1**；**2026-11-23** 在 **0.2.2-rc.5** 复验通过；**2026-12-14** 在 **0.3.0-rc.1** 复验通过（见 `docs/compat/reports/detect-0.3.0-rc.1.md` 与 `fix-0.3.0-rc.1.md`）；**2026-12-22** 在 **0.3.0-rc.4** 复验通过（见 `docs/compat/reports/detect-0.3.0-rc.4.md`）。来源：当前 Host 的 `Service.listService`（host）；实现时仍须在目标 Host 上以运行时 `ctx.get()` 校验，不同 DSH 版本可能有差异，不使用未在本文列出的方法。
+> 本节完整保留并更新原 `DESIGN.md` §4 已核实的 DSH Cordis 服务签名、路径来源约定与通信/进度/规划/任务注册表契约。核实历史：**2026-11-10** 用 `cordis_inspect_query` 核实于 DSH **0.2.2-rc.1**；**2026-11-23** 在 **0.2.2-rc.5** 复验通过；**2026-12-14** 在 **0.3.0-rc.1** 复验通过（见 `docs/compat/reports/detect-0.3.0-rc.1.md` 与 `fix-0.3.0-rc.1.md`）；**2026-12-22** 在 **0.3.0-rc.4** 复验通过（见 `docs/compat/reports/detect-0.3.0-rc.4.md`）；**2026-12-28** 在 macOS 真实宿主 **0.4.0-rc.1** 复验并完成轨道 β 适配（见 `docs/compat/reports/detect-0.4.0-rc.1.md` 与 `fix-0.4.0-rc.1.md`）。来源：当前 Host 的 `Service.listService`（host）与 npm tarball 源码；实现时仍须在目标 Host 上以运行时 `ctx.get()` 校验，不同 DSH 版本可能有差异，不使用未在本文列出的方法。
 >
 > 接口记录与 `WATCH_PACKAGES` 契约包（[UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md) §2，**17 个契约包**，含 0.3.0 新增的 `@deepseek-ai/dsh-session`、`@deepseek-ai/dsh-working-directory`、`@deepseek-ai/dsh-session-persistence-sqlite` 三个契约源包）一一关联；上下文载体的权威归类见 [SPEC.md](SPEC.md) §1.2；巡检命令与防线流程一律见 [UPSTREAM-COMPAT.md](UPSTREAM-COMPAT.md)。
 
@@ -694,12 +694,12 @@ stateDiagram-v2
 - **SQLite 存储边界（ADR-0024）**：默认 JSONL 后端的条目含 `location: { kind: 'jsonl', path }`（`locationPath` 用于读取）；启用 SQLite 存储时，被 SQLite 接管的会话**不含 `location.path`**（快照无可用 JSONL 路径）。插件所有 `location.path` 访问必须保留空值判断；此类会话由 `sessions/.segments/*.json` 识别（`src/core/sqlite-routing.js`），仅支持显式标记/跳过，不导出、不文件级覆盖。
 - `SessionHandle`：`read(offset?, length?)` → `{ events, eventState }`；`append(events)`；`flush()`；`close()`
 
-### 9.2 `workspaceRegistry`（工作区）
+### 9.2 `workspaceRegistry`（工作区 · DSH 0.4.0 升级为 v3 多目录环境模型）
 
 - `create(path, title?)` → `Workspace`（path 必须存在，经 `fs.realpath` 规范化；重复创建返回已有且不改标题）
-- `list()` → `Workspace[]`（durable 顺序；`sessionIds` 已按 canonical cwd 过滤）
+- `list()` → `Workspace[]`（durable 顺序；`sessionIds` 已按归属账户维护）
 - `get(id)`、`resolveByPath(path)`、`delete(id)`
-- `Workspace`：`{ id, path, title, createdAt, updatedAt, sessionIds, setTitle, attachSession, insertSessionBefore, detachSession, status }`
+- **DSH 0.4.0 变更（ADR-0027）**：Host `Workspace` 实体移除 `.path`，改为 `{ id, title, defaultEnvironmentId, createdAt, updatedAt, sessionIds, setTitle, attachSession, insertSessionBefore, detachSession, status }`；`workspaceRegistry.environments`（`EnvironmentStore`）暴露 `get(id)` / `require(id)` / `mainDirectory(id)` / `setResources(id, resources)`（`resources: [{ kind: 'dir', path }, ...]`，`resources[0]` 为主目录，后续为附加目录）；`storages/workspace.json` 升至 `unit.version = 3`（`compatibleVersions: [2]`）；`attachSession` 在跨工作区重复归属时抛 `WorkspaceSessionOwnedError`。插件通过 `readHostWorkspaceDirectories`（`src/host/catalog.js`）与 `extractWorkspacesFromStorage`（`src/core/workspace-state.js`）同时兼容 v2 与 v3，并通过 `extraDirectories` / `workspaces/<key>/extra/<index>/files/...` 在 `.dshpack` v2 上可选迁移附加目录（Web UI「高级选项」默认勾选 `fullMode` 与 `includeExtraDirs`）。
 - 归档/置顶：`archiveSession` / `unarchiveSession` / `pinSession` / `unpinSession`（互斥不变量见 §6.3；存储形态为 `global.pinnedSessionIds` 与 `global.archivedSessionIds`，归档会话移除置顶但保留在 `workspace.sessionIds` 中）
 
 ### 9.3 `attachments`（附件）
@@ -712,7 +712,7 @@ stateDiagram-v2
 
 - 会话文件绝对路径：`snapshot.location.path`（**不要**硬编码 `DSH_HOME/sessions`）
 - 会话 cwd：`snapshot.header.cwd`
-- 工作区路径：`Workspace.path`（canonical）
+- 工作区路径：优先经 `readHostWorkspaceDirectories(ws, workspaceRegistry)` 从 `environments.get(ws.defaultEnvironmentId).resources` 读取主目录与附加目录（旧宿主回退 `Workspace.path`）
 - 附件根：attachment 服务 / `DSH_HOME` 配置
 - 实验性 SQLite 托管会话无 `location.path`：按 §9.1 边界处理（显式跳过，不猜测路径）
 

@@ -605,3 +605,25 @@
 - R5 真机 Headless Chrome CDP：CSS 变量、`fullMode` & `extraDirs` 默认 `checked: true`、导出 → 自动预览（含 `含 1 个附加目录`）→ 导入闭环通过，`consoleErrors: []`、`exceptions: []`。
 
 **状态**：代码修复与回归测试完成；下一步冻结 `0.4.0-rc.1` 基线并收编报告与全库联动文档（DEVLOG 208，未 `git push`）。
+
+---
+
+## 208 · 2026-12-28 · 冻结 DSH 0.4.0-rc.1 基线、收编检出与修复报告并同步全库文档与 CI
+
+**背景**：继 Commit 4（`9b4697d` / DEVLOG 207）修复 macOS `/tmp` 符号链接重复 `ws-2` 缺陷与跨平台夹具 v4 事件序后，冻结 DSH `0.4.0-rc.1` 基线并完成 `AGENTS.md §2` 联动矩阵收口。
+
+**变更**
+- `docs/compat/baseline/0.4.0-rc.1.json`：冻结 17 个契约包 / 540 文件基线（保留全部历史基线快照）。
+- `docs/compat/reports/detect-0.4.0-rc.1.md` & `fix-0.4.0-rc.1.md`：按 `UPSTREAM-COMPAT.md` §7.1/§7.2 模板收编 Release Notes 映射、D0–D5 证据、三道防线结果、R1–R6 实测与 10 文档核对表。
+- `.github/workflows/cross-platform.yml`、`tests/compat/cli.test.mjs`、`docs/DESIGN.md`、`docs/UPSTREAM-COMPAT.md`、`docs/TEST-CASES.md`、`docs/RELEASE.md`、`README.md`、`docs/INDEX.md`：全面同步 `0.4.0-rc.1` 基线、`engines.dsh >=0.2.0 <0.5.0`、SPEC `v2.2`（14 域 / 9 头 / 66 事件）；诚实区分本地 macOS 实测与云端 CI 待 push 复验。
+
+**验证**
+- `npm run check`：退出码 `0`（`90 个 JS/MJS 语法通过 | 版本 0.4.0 | SPEC v2.2 (14域/9头/66事件) | DSH 基线 0.4.0-rc.1 | 93 个文档链接有效`）
+- 离线全量测试：`433` 项 / `430` 通过 / `0` 失败 / `3` 跳过（仅联网用例）
+- 联网 `DSH_COMPAT_NETWORK=1` compat 套件：`53` 项 / `53` 通过 / `0` 失败 / `0` 跳过
+- `check-upstream.mjs --target 0.4.0-rc.1`：退出码 `0`（`{"ok":true,"changed":false,"baseline":"0.4.0-rc.1","target":"0.4.0-rc.1"}`）
+- `audit-context.mjs --target 0.4.0-rc.1`：退出码 `0`（`ok: true`，`packagesScanned: 398`，`66/66` 事件、`9/9` Header、`3/3` origin、`0` unclassified / `0` specOnlyActive）
+- `probe-host.mjs`：退出码 `0`（`/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`，`0.4.0-rc.1`）
+- `npm pack --dry-run`：退出码 `0`（`45` 文件，`219.6 kB`）
+
+**状态**：DSH `0.4.0-rc.1` 巡检与轨道 β 适配闭环完成（未 `git push`）。
