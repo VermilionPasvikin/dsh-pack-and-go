@@ -88,12 +88,12 @@ async function dispatch(action, args, deps, registry) {
     case 'find':
       return findPacks(typeof args.dir === 'string' ? args.dir : undefined)
     case 'size':
-      return measureWorkspaces(Array.isArray(args.dirs) ? args.dirs : [])
+      return measureWorkspaces(Array.isArray(args.dirs) ? args.dirs : [], args.options ?? {})
     case 'inspect':
       return inspectPack(deps, args.pack, args.target)
     case 'export':
       if (Array.isArray(args.workspaces) && args.workspaces.length > 0) {
-        return exportWorkspacesOnly(deps, args.target, args.workspaces)
+        return exportWorkspacesOnly(deps, args.target, args.workspaces, args.options ?? {})
       }
       return exportAllSessions(
         deps,
@@ -137,7 +137,11 @@ function startTask(args, deps, registry) {
       })
     }
     if (Array.isArray(args.workspaces) && args.workspaces.length > 0) {
-      return exportWorkspacesOnly(deps, args.target, args.workspaces, { signal, onProgress })
+      return exportWorkspacesOnly(deps, args.target, args.workspaces, {
+        ...(args.options ?? {}),
+        signal,
+        onProgress,
+      })
     }
     return exportAllSessions(
       deps,

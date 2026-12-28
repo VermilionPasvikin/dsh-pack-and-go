@@ -186,6 +186,8 @@ window.__ModuleLoader__.load({
         copyPath: '复制路径',
         advanced: '高级选项',
         fullMode: '全量打包（不排除任何目录）',
+        extraDirs: '导出工作区附加目录',
+        previewExtraDirs: (n) => `含 ${n} 个附加目录`,
         preflight: '导出前预检',
         excludePlaceholder: '额外排除目录，逗号分隔（如 .cache,tmp）',
         attachments: '包含附件（图片 / 文件）',
@@ -290,6 +292,8 @@ window.__ModuleLoader__.load({
         copyPath: 'Copy path',
         advanced: 'Advanced options',
         fullMode: 'Full packing (exclude nothing)',
+        extraDirs: 'Export workspace extra folders',
+        previewExtraDirs: (n) => `${n} extra folder(s)`,
         preflight: 'Preflight before export',
         excludePlaceholder: 'Extra excluded dirs, comma separated (e.g. .cache,tmp)',
         attachments: 'Include attachments (images / files)',
@@ -621,6 +625,8 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = useState('export')
       const [status, setStatus] = useState('loading')
       const [rawItems, setRawItems] = useState([])
+      const [rawEnvironments, setRawEnvironments] = useState([])
+      const [extraPathsByCwd, setExtraPathsByCwd] = useState(() => new Map())
       const [listItems, setListItems] = useState([])
       const [titlesMap, setTitlesMap] = useState(() => new Map())
       const [archivedIds, setArchivedIds] = useState(() => new Set())
@@ -646,7 +652,8 @@ window.__ModuleLoader__.load({
       const [fileBytesLoading, setFileBytesLoading] = useState(false)
       const [showArchived, setShowArchived] = useState(false)
       const [lastExport, setLastExport] = useState(null)
-      const [fullMode, setFullMode] = useState(false)
+      const [fullMode, setFullMode] = useState(true)
+      const [includeExtraDirs, setIncludeExtraDirs] = useState(true)
       const [extraExclude, setExtraExclude] = useState('')
       const [includeAttachments, setIncludeAttachments] = useState(true)
       const [exportName, setExportName] = useState('')
@@ -695,6 +702,7 @@ window.__ModuleLoader__.load({
             }
 
             let items = []
+            let environments = []
             let archivedIds = new Set()
             const stream = await remote.workspace.follow(controller.signal)
             try {
@@ -702,6 +710,9 @@ window.__ModuleLoader__.load({
                 if (cancelled) break
                 if (frame.type === 'baseline' || frame.type === 'replace') {
                   items = frame.value?.items ?? []
+                  environments = Array.isArray(frame.value?.environments)
+                    ? frame.value.environments
+                    : []
                   archivedIds = new Set(frame.value?.archivedSessionIds ?? [])
                   break
                 }
@@ -762,6 +773,8 @@ window.__ModuleLoader__.load({
             }
 
             setRawItems(items)
+            setRawEnvironments(environments)
+            setExtraPathsByCwd(titleInfo?.extraPathsByCwd ?? new Map())
             setArchivedIds(archivedIds)
             setListItems(listItems)
             setTitlesMap(titles)
@@ -792,8 +805,10 @@ window.__ModuleLoader__.load({
             t,
             archivedIds,
             showArchived,
+            rawEnvironments,
+            extraPathsByCwd,
           ),
-        [rawItems, listItems, titlesMap, t, archivedIds, showArchived],
+        [rawItems, rawEnvironments, extraPathsByCwd, listItems, titlesMap, t, archivedIds, showArchived],
       )
 
       async function loadTitlesFromCommand(remote, sessionId) {
@@ -813,7 +828,11 @@ window.__ModuleLoader__.load({
           const data = JSON.parse(commandResult.text)
           const titles = new Map()
           const sizes = new Map()
+          const extraMap = new Map()
           for (const workspace of data.workspaces ?? []) {
+            if (workspace.path && Array.isArray(workspace.extraPaths) && workspace.extraPaths.length > 0) {
+              extraMap.set(normalizePath(workspace.path), workspace.extraPaths)
+            }
             for (const session of workspace.sessions ?? []) {
               if (session.id && session.title) titles.set(session.id, session.title)
               if (session.id && typeof session.sizeBytes === 'number') {
@@ -831,6 +850,7 @@ window.__ModuleLoader__.load({
             titles,
             meta: data.meta ?? null,
             sizes,
+            extraPathsByCwd: extraMap,
             nonExportableIds: new Set(
               Array.isArray(data.nonExportableIds) ? data.nonExportableIds : [],
             ),
@@ -874,10 +894,13 @@ window.__ModuleLoader__.load({
         [allSessions, selected, sizeById],
       )
       const fileBytes = effectiveIncludeFiles
-        ? selectedWorkspaceGroups.reduce(
-            (sum, group) => sum + (workspaceBytes.get(group.cwd) ?? 0),
-            0,
-          )
+        ? selectedWorkspaceGroups.reduce((sum, group) => {
+            const extraSum =
+              includeExtraDirs && Array.isArray(group.extraPaths)
+                ? group.extraPaths.reduce((acc, p) => acc + (workspaceBytes.get(p) ?? 0), 0)
+                : 0
+            return sum + (workspaceBytes.get(group.cwd) ?? 0) + extraSum
+          }, 0)
         : 0
       const visibleGroups = groups
 
@@ -900,9 +923,16 @@ window.__ModuleLoader__.load({
         const remote = getRemote()
         const paths = [
           ...new Set(
-            selectedWorkspaceGroups
-              .map((group) => group.cwd)
-              .filter((path) => typeof path === 'string' && path.length > 0),
+            selectedWorkspaceGroups.flatMap((group) => {
+              const list = []
+              if (typeof group.cwd === 'string' && group.cwd.length > 0) list.push(group.cwd)
+              if (includeExtraDirs && Array.isArray(group.extraPaths)) {
+                for (const extra of group.extraPaths) {
+                  if (typeof extra === 'string' && extra.length > 0) list.push(extra)
+                }
+              }
+              return list
+            }),
           ),
         ]
         if (paths.length === 0) return
@@ -910,8 +940,15 @@ window.__ModuleLoader__.load({
         const timer = setTimeout(async () => {
           setFileBytesLoading(true)
           try {
+            const excluded = extraExclude
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean)
             // E-25：优先走 exact Fetch 的 size action，仅 unsupported 时回退命令通道。
-            const execResult = await runAction('size', { dirs: paths })
+            const execResult = await runAction('size', {
+              dirs: paths,
+              options: { full: fullMode, excludedDirs: excluded },
+            })
             let commandResult = null
             if (!execResult.unsupported) {
               if (execResult.result?.kind !== 'success') return
@@ -946,6 +983,7 @@ window.__ModuleLoader__.load({
         selectedWorkspaceGroups,
         agentId,
         fullMode,
+        includeExtraDirs,
         extraExclude,
       ])
 
@@ -1015,11 +1053,18 @@ window.__ModuleLoader__.load({
             if (typeof session.sizeBytes === 'number') sizes.set(session.id, session.sizeBytes)
           }
         }
-        for (const workspace of data.workspaces ?? []) collect(workspace.sessions)
+        const extraMap = new Map()
+        for (const workspace of data.workspaces ?? []) {
+          if (workspace.path && Array.isArray(workspace.extraPaths) && workspace.extraPaths.length > 0) {
+            extraMap.set(normalizePath(workspace.path), workspace.extraPaths)
+          }
+          collect(workspace.sessions)
+        }
         collect(data.ungrouped)
         return {
           titles,
           sizes,
+          extraPathsByCwd: extraMap,
           meta: data.meta ?? null,
           nonExportableIds: new Set(
             Array.isArray(data.nonExportableIds) ? data.nonExportableIds : [],
@@ -1234,15 +1279,32 @@ window.__ModuleLoader__.load({
             return
           }
           const paths = [...workspaceOnlySelection]
+          const excluded = extraExclude
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean)
           setLastExport(null)
           const started = Date.now()
           const message = await runMoverAction(
             'export',
-            { target: targetPath.trim(), workspaces: paths },
-            () =>
-              `/mover export "${targetPath.trim()}"${paths
+            {
+              target: targetPath.trim(),
+              workspaces: paths,
+              options: {
+                full: fullMode,
+                includeExtraDirs,
+                excludedDirs: excluded,
+              },
+            },
+            () => {
+              const flags = []
+              flags.push(fullMode ? '--full' : '--no-full')
+              if (!includeExtraDirs) flags.push('--no-extra-dirs')
+              const excludeArg = excluded.length > 0 ? ` --exclude "${excluded.join(',')}"` : ''
+              return `/mover export "${targetPath.trim()}" ${flags.join(' ')}${excludeArg}${paths
                 .map((item) => ` --workspace "${item}"`)
-                .join('')}`,
+                .join('')}`
+            },
           )
           if (message && message.ok) {
             const match = String(message.text ?? '').match(/到 (.+?)（(\d+) 字节）/)
@@ -1278,6 +1340,7 @@ window.__ModuleLoader__.load({
             options: {
               includeFork: true,
               full: fullMode,
+              includeExtraDirs,
               attachments: includeAttachments,
               excludedDirs: excluded,
               name: exportName.trim(),
@@ -1286,7 +1349,8 @@ window.__ModuleLoader__.load({
           () => {
             const flags = []
             if (includeFiles) flags.push('--files')
-            if (fullMode) flags.push('--full')
+            flags.push(fullMode ? '--full' : '--no-full')
+            if (!includeExtraDirs) flags.push('--no-extra-dirs')
             if (!includeAttachments) flags.push('--no-attachments')
             const excludeArg = excluded.length > 0 ? ` --exclude "${excluded.join(',')}"` : ''
             const nameArg = exportName.trim().length > 0 ? ` --name "${exportName.trim()}"` : ''
@@ -1857,10 +1921,8 @@ window.__ModuleLoader__.load({
                 },
                 selectedWorkspaceCount === 0 ? t.includeFilesUnlinked : t.includeFilesHint,
               ),
-          isWorkspacesOnly
-            ? null
-            : h(
-                'details',
+          h(
+            'details',
             { style: { marginBottom: 8 } },
             h(
               'summary',
@@ -1896,14 +1958,6 @@ window.__ModuleLoader__.load({
                 }),
                 h('span', null, t.fullMode),
               ),
-              h('input', {
-                type: 'text',
-                value: extraExclude,
-                disabled: busy,
-                placeholder: t.excludePlaceholder,
-                onChange: (event) => setExtraExclude(event.target.value),
-                style: fieldStyle(),
-              }),
               h(
                 'label',
                 {
@@ -1917,12 +1971,41 @@ window.__ModuleLoader__.load({
                 },
                 h('input', {
                   type: 'checkbox',
-                  checked: includeAttachments,
+                  checked: includeExtraDirs,
                   disabled: busy,
-                  onChange: (event) => setIncludeAttachments(event.target.checked),
+                  onChange: (event) => setIncludeExtraDirs(event.target.checked),
                 }),
-                h('span', null, t.attachments),
+                h('span', null, t.extraDirs),
               ),
+              h('input', {
+                type: 'text',
+                value: extraExclude,
+                disabled: busy,
+                placeholder: t.excludePlaceholder,
+                onChange: (event) => setExtraExclude(event.target.value),
+                style: fieldStyle(),
+              }),
+              isWorkspacesOnly
+                ? null
+                : h(
+                    'label',
+                    {
+                      style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 12,
+                        color: THEME.text,
+                      },
+                    },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: includeAttachments,
+                      disabled: busy,
+                      onChange: (event) => setIncludeAttachments(event.target.checked),
+                    }),
+                    h('span', null, t.attachments),
+                  ),
             ),
           ),
           h(
@@ -2148,7 +2231,11 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           { key: item.workspaceKey, style: { marginTop: 2 } },
-                          `${item.sidebarTitle ?? item.title} → ${item.path}（${t.previewTargetAction(item.action)}）`,
+                          `${item.sidebarTitle ?? item.title} → ${item.path}（${t.previewTargetAction(item.action)}${
+                            Array.isArray(item.extraTargets) && item.extraTargets.length > 0
+                              ? ` · ${t.previewExtraDirs(item.extraTargets.length)}`
+                              : ''
+                          }）`,
                         ),
                       ),
                     )
@@ -2512,7 +2599,43 @@ window.__ModuleLoader__.load({
      * @param {Array<object>} items workspace.follow 的 WorkspaceView
      * @param {Array<object>} listItems session.list 的 SessionSummary
      */
-    function groupFromWorkspaces(items, listItems, titles, localeId, texts, archivedIds, showArchived) {
+    function groupFromWorkspaces(
+      items,
+      listItems,
+      titles,
+      localeId,
+      texts,
+      archivedIds,
+      showArchived,
+      environments,
+      extraPathsByCwd,
+    ) {
+      const envMap = new Map()
+      for (const env of Array.isArray(environments) ? environments : []) {
+        if (env && typeof env.id === 'string' && Array.isArray(env.resources)) {
+          envMap.set(env.id, env.resources)
+        }
+      }
+      const getExtras = (workspace) => {
+        const result = []
+        const seen = new Set([normalizePath(workspace.path)])
+        const push = (p) => {
+          if (typeof p !== 'string' || p.length === 0) return
+          const norm = normalizePath(p)
+          if (seen.has(norm)) return
+          seen.add(norm)
+          result.push(p)
+        }
+        if (workspace.defaultEnvironmentId && envMap.has(workspace.defaultEnvironmentId)) {
+          for (const res of envMap.get(workspace.defaultEnvironmentId)) {
+            if (res?.kind === 'dir') push(res.path)
+          }
+        }
+        if (extraPathsByCwd instanceof Map) {
+          for (const p of extraPathsByCwd.get(normalizePath(workspace.path)) ?? []) push(p)
+        }
+        return result
+      }
       const groups = []
       const useList = Array.isArray(listItems) && listItems.length > 0
       const toSession = (item) => ({
@@ -2541,6 +2664,7 @@ window.__ModuleLoader__.load({
             })
           groups.push({
             cwd: workspace.path,
+            extraPaths: getExtras(workspace),
             title: displayWorkspaceTitle(workspace.title, localeId),
             sessions,
           })
@@ -2567,6 +2691,7 @@ window.__ModuleLoader__.load({
           }))
         groups.push({
           cwd: workspace.path,
+          extraPaths: getExtras(workspace),
           title: displayWorkspaceTitle(workspace.title, localeId),
           sessions,
         })

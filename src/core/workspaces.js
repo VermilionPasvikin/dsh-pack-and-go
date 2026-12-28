@@ -234,14 +234,25 @@ export async function restoreWorkspaceFiles(input) {
     ? (input.backupStamp ?? timestampOf(input.now instanceof Date ? input.now : new Date()))
     : undefined
 
-  const byWorkspace = new Map()
+  const byBucket = new Map()
+  const rootMeta = new Map()
   for (const entry of entries) {
-    const match = /^workspaces\/([^/]+)\/files\/?(.*)$/.exec(entry.packPath)
-    if (!match) continue
-    const key = match[1]
-    const relative = match[2]
-    if (!byWorkspace.has(key)) byWorkspace.set(key, [])
-    byWorkspace.get(key).push({
+    const mainMatch = /^workspaces\/([^/]+)\/files\/?(.*)$/.exec(entry.packPath)
+    const extraMatch = mainMatch
+      ? null
+      : /^workspaces\/([^/]+)\/extra\/(\d+)\/files\/?(.*)$/.exec(entry.packPath)
+    if (!mainMatch && !extraMatch) continue
+    const key = mainMatch ? mainMatch[1] : extraMatch[1]
+    const extraIndex = extraMatch ? Number(extraMatch[2]) : null
+    const relative = mainMatch ? mainMatch[2] : extraMatch[3]
+    const rootKey = extraMatch
+      ? `workspaces/${key}/extra/${extraIndex}/files`
+      : `workspaces/${key}/files`
+    if (!byBucket.has(rootKey)) {
+      byBucket.set(rootKey, [])
+      rootMeta.set(rootKey, { key, extraIndex })
+    }
+    byBucket.get(rootKey).push({
       relative,
       isDir: entry.packPath.endsWith('/') || relative.length === 0,
       data: entry.data,
@@ -325,11 +336,29 @@ export async function restoreWorkspaceFiles(input) {
     if (hasExec || hasSpecial || nonDefault) modes.ignoredOnWin32 += 1
   }
 
-  for (const [key, files] of byWorkspace) {
-    const targetRoot = pathMap.byKey[key]
+  for (const [rootKey, files] of byBucket) {
+    const { key, extraIndex } = rootMeta.get(rootKey)
+    const fromByRoot =
+      pathMap.byRoot instanceof Map
+        ? pathMap.byRoot.get(rootKey)?.targetPath
+        : pathMap.byRoot && typeof pathMap.byRoot === 'object'
+          ? pathMap.byRoot[rootKey]?.targetPath ?? pathMap.byRoot[rootKey]
+          : undefined
+    const targetRoot =
+      typeof fromByRoot === 'string' && fromByRoot.length > 0
+        ? fromByRoot
+        : extraIndex === null
+          ? pathMap.byKey[key]
+          : undefined
     if (typeof targetRoot !== 'string' || targetRoot.length === 0) {
-      throw workspaceError(`工作区 ${key} 缺少目标路径映射`, { key })
+      throw workspaceError(
+        extraIndex === null
+          ? `工作区 ${key} 缺少目标路径映射`
+          : `工作区 ${key} 的附加目录 #${extraIndex} 缺少目标路径映射`,
+        { key, ...(extraIndex !== null ? { extraIndex } : {}) },
+      )
     }
+    const backupKey = extraIndex === null ? key : `${key}/extra/${extraIndex}`
     // 即使没有文件条目，也要让目标目录存在（否则 workspaceRegistry.create 的 realpath 会失败）
     await mkdir(targetRoot, { recursive: true })
 
@@ -386,7 +415,7 @@ export async function restoreWorkspaceFiles(input) {
       }
       // ADR-0020 §4：覆盖用户已有文件前先复制到备份根；复制失败则拒绝覆盖（抛出，不静默）。
       if (existed && backupRoot !== undefined) {
-        const backupPath = join(backupRoot, backupStamp, 'workspaces', key, relative)
+        const backupPath = join(backupRoot, backupStamp, 'workspaces', backupKey, relative)
         await mkdir(dirname(backupPath), { recursive: true })
         await copyFile(target, backupPath)
         backups.push({ key, path: target, backupPath })

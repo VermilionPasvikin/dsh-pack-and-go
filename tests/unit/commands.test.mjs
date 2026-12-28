@@ -17,7 +17,9 @@ import {
   listCatalog,
   measureWorkspaces,
   inspectPack,
+  scanExistingSessionIds,
 } from '../../src/host/commands.js'
+import { repairWorkspaceGrouping } from '../../src/host/index.js'
 import { buildManifest, buildPackToFile } from '../../src/core/export-pack.js'
 import { readZip } from '../../src/core/zip-reader.js'
 import { scanFrames } from '../../src/core/zstd-frames.js'
@@ -1326,4 +1328,198 @@ test('E-10：Host 默认开启附件导出，缺失对象记警告不阻断，�
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('ADR-0027：DSH 0.4.0 无 .path 工作区多目录导出/导入（含 environment/change 二次校准与 --no-extra-dirs）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-v3-roundtrip-'))
+  try {
+    const srcHome = join(dir, 'src-home')
+    const mainDir = join(dir, 'src-main')
+    const extraDir = join(dir, 'src-extra')
+    await mkdir(join(srcHome, 'sessions'), { recursive: true })
+    await mkdir(mainDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+    await writeFile(join(mainDir, 'index.js'), 'console.log("main")')
+    await writeFile(join(extraDir, 'helper.js'), 'console.log("extra")')
+
+    const header = {
+      type: 'session',
+      version: 4,
+      id: 's-env-1',
+      createdAt: 1700000000000,
+      isSeeded: false,
+      delegationDepth: 0,
+      cwd: mainDir,
+    }
+    const events = [
+      header,
+      { type: 'environment/change', seq: 1, data: { id: 'env-src-old' } },
+      { type: 'workspace-root/change', seq: 2, data: { cwd: extraDir } },
+    ]
+    const sessionBuf = Buffer.concat(
+      events.map((e) => zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(e)}\n`))),
+    )
+    const sessionFile = join(srcHome, 'sessions', 's-env-1.v4.jsonl.zstd')
+    await writeFile(sessionFile, sessionBuf)
+
+    const srcEnvs = new Map([
+      [
+        'env-src-old',
+        {
+          id: 'env-src-old',
+          resources: [
+            { kind: 'dir', path: mainDir },
+            { kind: 'dir', path: extraDir },
+          ],
+        },
+      ],
+    ])
+    const srcDeps = {
+      workspaceRegistry: {
+        environments: {
+          get: (id) => srcEnvs.get(id),
+          mainDirectory: (id) => srcEnvs.get(id)?.resources?.[0]?.path,
+        },
+        list: () => [{ id: 'w-src', title: 'MultiProj', defaultEnvironmentId: 'env-src-old', sessionIds: ['s-env-1'] }],
+      },
+      sessionPersistence: {
+        list: async () => [
+          {
+            header: { id: 's-env-1', cwd: mainDir, createdAt: 1 },
+            sizeBytes: sessionBuf.length,
+            location: { kind: 'jsonl', path: sessionFile },
+          },
+        ],
+      },
+      dshHome: srcHome,
+      platform: process.platform,
+      dshVersion: '0.4.0-rc.1',
+    }
+
+    // 导出（默认含附加目录）
+    const packWithExtra = join(dir, 'with-extra.dshpack')
+    const expRes = await exportAllSessions(srcDeps, packWithExtra, [], true)
+    assert.equal(expRes.kind, 'success', expRes.text)
+    const packZip = readZip(await readFile(packWithExtra))
+    assert.ok(packZip.entries.some((e) => e.name === 'workspaces/ws-1/extra/0/files/helper.js'))
+
+    // 导出（关闭附加目录）
+    const packNoExtra = join(dir, 'no-extra.dshpack')
+    const expNoExtra = await exportAllSessions(srcDeps, packNoExtra, [], true, { includeExtraDirs: false })
+    assert.equal(expNoExtra.kind, 'success', expNoExtra.text)
+    const noExtraZip = readZip(await readFile(packNoExtra))
+    assert.equal(noExtraZip.entries.some((e) => e.name.includes('/extra/')), false)
+
+    // 导入到无 .path 属性的 DSH 0.4.0 mock 宿主
+    const dstHome = join(dir, 'dst-home')
+    const dstTarget = join(dir, 'dst-target')
+    await mkdir(join(dstHome, 'sessions'), { recursive: true })
+    await mkdir(dstTarget, { recursive: true })
+    const dstEnvs = new Map()
+    const dstEntities = []
+    const dstDeps = {
+      workspaceRegistry: {
+        environments: {
+          get: (id) => dstEnvs.get(id),
+          mainDirectory: (id) => dstEnvs.get(id)?.resources?.[0]?.path,
+          setResources: async (id, resources) => {
+            const next = { id, resources: [...resources] }
+            dstEnvs.set(id, next)
+            return next
+          },
+        },
+        list: () => dstEntities,
+        create: async (p, title) => {
+          const envId = 'env-dst-real-001'
+          dstEnvs.set(envId, { id: envId, resources: [{ kind: 'dir', path: p }] })
+          const entity = {
+            id: 'ws-dst-1',
+            title,
+            defaultEnvironmentId: envId,
+            sessionIds: [],
+            attachSession: async (sid) => {
+              if (!entity.sessionIds.includes(sid)) entity.sessionIds.push(sid)
+            },
+          }
+          dstEntities.push(entity)
+          return entity
+        },
+      },
+      sessionPersistence: { list: async () => [] },
+      dshHome: dstHome,
+      platform: process.platform,
+      dshVersion: '0.4.0-rc.1',
+    }
+    const impRes = await importPack(dstDeps, packWithExtra, dstTarget)
+    assert.equal(impRes.kind, 'success', impRes.text)
+    assert.equal(dstEnvs.get('env-dst-real-001').resources.length, 2)
+    const extraRestored = join(dstTarget, 'src-extra', 'helper.js')
+    assert.equal(await readFile(extraRestored, 'utf8'), 'console.log("extra")')
+
+    // 检查导入后会话内的 environment/change.data.id 已被校准为真实宿主 defaultEnvironmentId
+    const importedIds = await scanExistingSessionIds(join(dstHome, 'sessions'))
+    assert.ok(importedIds.has('s-env-1'))
+    const projects = await readdir(join(dstHome, 'sessions'))
+    const logFile = join(dstHome, 'sessions', projects[0], 's-env-1', 'session.v4.jsonl.zstd')
+    const logBytes = await readFile(logFile)
+    const frames = scanFrames(logBytes)
+    const allLines = frames.slice(1).flatMap((f) => zlib.zstdDecompressSync(logBytes.subarray(f.start, f.end)).toString('utf8').split('\n').filter(Boolean))
+    const envEvent = allLines.map((l) => JSON.parse(l)).find((e) => e.type === 'environment/change')
+    assert.equal(envEvent.data.id, 'env-dst-real-001')
+
+    // 校验 ~deleting- 残留目录被 scanExistingSessionIds 忽略
+    const residueDir = join(dstHome, 'sessions', projects[0], 's-del~deleting-123')
+    await mkdir(residueDir, { recursive: true })
+    await writeFile(join(residueDir, 'session.v4.jsonl.zstd'), logBytes)
+    const scannedAfter = await scanExistingSessionIds(join(dstHome, 'sessions'))
+    assert.equal(scannedAfter.size, 1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('ADR-0027：repairWorkspaceGrouping 适配无 .path 工作区且不跨工作区抢占已归属会话', async () => {
+  const attached = []
+  const envs = new Map([
+    ['env-1', { id: 'env-1', resources: [{ kind: 'dir', path: '/ws/one' }] }],
+    ['env-2', { id: 'env-2', resources: [{ kind: 'dir', path: '/ws/two' }] }],
+  ])
+  const ws1 = {
+    id: 'w1',
+    title: 'One',
+    defaultEnvironmentId: 'env-1',
+    sessionIds: ['s-owned-by-1'],
+    attachSession: async (id) => {
+      attached.push({ ws: 'w1', id })
+      ws1.sessionIds.push(id)
+    },
+    detachSession: async () => {},
+  }
+  const ws2 = {
+    id: 'w2',
+    title: 'Two',
+    defaultEnvironmentId: 'env-2',
+    sessionIds: [],
+    attachSession: async (id) => {
+      if (ws1.sessionIds.includes(id)) throw new Error('WorkspaceSessionOwnedError')
+      attached.push({ ws: 'w2', id })
+      ws2.sessionIds.push(id)
+    },
+    detachSession: async () => {},
+  }
+  const ok = await repairWorkspaceGrouping({
+    platform: 'linux',
+    workspaceRegistry: {
+      list: () => [ws1, ws2],
+      environments: { get: (id) => envs.get(id) },
+    },
+    sessionPersistence: {
+      list: async () => [
+        { header: { id: 's-owned-by-1', cwd: '/ws/two' } },
+        { header: { id: 's-orphan', cwd: '/ws/two' } },
+      ],
+    },
+  })
+  assert.equal(ok, true)
+  assert.deepEqual(attached, [{ ws: 'w2', id: 's-orphan' }])
 })

@@ -19,12 +19,15 @@ import { parseArgs } from 'node:util'
 import zlib from 'node:zlib'
 
 import {
+  allocateWorkspaceEnvironmentIds,
   collectExportClosure,
   buildPackToFile,
   applyImport,
   extractAttachmentRefs,
+  extractWorkspacesFromStorage,
   listZip,
   parseManifest,
+  planImportTargets,
   readWorkspaceStorage,
   readSessionHeaderFromBuffer,
   repairSessionFileReferences,
@@ -62,6 +65,9 @@ const USAGE = `dsh-pack-and-go <命令> [选项]
   --attachments      export 时显式开启对话附件导出（默认已开启）
   --no-fork          export 时不自动连带子代理 / 分支等谱系会话
   --full             export 扫描工作区时包含默认排除项（如 node_modules、.git）
+  --no-full          export 显式关闭全量打包（使用默认排除项）
+  --extra-dirs       export 导出工作区附加目录（默认开启）
+  --no-extra-dirs    export 仅导出工作区主目录，不导出附加目录
   --exclude <目录>   export 扫描工作区时跳过指定相对目录（逗号分隔）
   --no-compress      export 时以不压缩（store）方式写入包
   --no-preflight     export 时关闭导出前预检
@@ -116,7 +122,7 @@ async function listSessions(home) {
     } catch {
       continue
     }
-    for (const dir of dirs.filter((entry) => entry.isDirectory())) {
+    for (const dir of dirs.filter((entry) => entry.isDirectory() && !entry.name.includes('~deleting-'))) {
       const sessionDir = join(projectPath, dir.name)
       let files
       try {
@@ -170,15 +176,15 @@ async function readCliWorkspaces(home) {
   if (!storage || typeof storage !== 'object') {
     return { workspaces: [], pinnedSessionIds: [], archivedSessionIds: [] }
   }
-  const tables = storage.tables?.workspaces ?? {}
+  const extracted = extractWorkspacesFromStorage(storage)
+  const workspaces = extracted.map((ws) => ({
+    path: ws.path,
+    extraPaths: ws.extraPaths,
+    defaultEnvironmentId: ws.defaultEnvironmentId,
+    sessionIds: ws.sessionIds,
+    title: ws.title,
+  }))
   const global = storage.global ?? {}
-  const ids = Array.isArray(global.workspaceIds) ? global.workspaceIds : Object.keys(tables)
-  const workspaces = []
-  for (const id of ids) {
-    const entry = tables[id]
-    if (!entry || typeof entry.path !== 'string' || entry.path.length === 0) continue
-    workspaces.push({ path: entry.path, title: entry.title })
-  }
   return {
     workspaces,
     pinnedSessionIds: Array.isArray(global.pinnedSessionIds) ? global.pinnedSessionIds : [],
@@ -196,7 +202,9 @@ async function cmdExport(options) {
     ? options.exclude.split(',').map((item) => item.trim()).filter(Boolean)
     : []
   const scanOptions = {}
-  if (options.full === true) scanOptions.full = true
+  const full = options.full === true && options['no-full'] !== true
+  const includeExtraDirs = options['no-extra-dirs'] !== true
+  if (full) scanOptions.full = true
   if (excludedDirs.length > 0) scanOptions.excludedDirs = excludedDirs
   const preflight = options['no-preflight'] !== true
   const strict = options.strict === true
@@ -210,7 +218,8 @@ async function cmdExport(options) {
       {
         strict,
         machineName,
-        full: options.full === true,
+        full,
+        includeExtraDirs,
         excludedDirs,
         compress: options['no-compress'] !== true,
         preflight,
@@ -269,6 +278,7 @@ async function cmdExport(options) {
       pinnedSessionIds: org.pinnedSessionIds,
       archivedSessionIds: org.archivedSessionIds,
       includeFiles,
+      includeExtraDirs,
       includeFork: options['no-fork'] !== true,
       includeAttachments,
       preflight,
@@ -346,7 +356,13 @@ async function canonicalWorkspaceKey(rawPath, platform = process.platform) {
  * @param {Array<{ id: string, targetId: string }>} writtenSessions
  * @returns {Promise<boolean>}
  */
-async function updateWorkspaceRegistry(home, manifest, pathMap, writtenSessions) {
+async function updateWorkspaceRegistry(
+  home,
+  manifest,
+  targets,
+  writtenSessions,
+  environmentIdByWorkspaceKey,
+) {
   const file = join(home, 'storages', 'workspace.json')
   let data
   try {
@@ -359,17 +375,25 @@ async function updateWorkspaceRegistry(home, manifest, pathMap, writtenSessions)
   }
 
   await copyFile(file, `${file}.bak-${Date.now()}`)
-  const targets = (manifest.workspaces ?? []).map((workspace) => ({
-    workspaceKey: workspace.key,
-    path: pathMap.byKey[workspace.key],
-  }))
-  // 一次性原子写入：工作区成员 + global 置顶/归档互斥合并（G-3 / I-36）。
+  const normalizedTargets = Array.isArray(targets)
+    ? targets.map((target) => ({
+        workspaceKey: target.workspaceKey,
+        path: target.path,
+        extraPaths: Array.isArray(target.extraPaths) ? target.extraPaths : [],
+      }))
+    : (manifest.workspaces ?? []).map((workspace) => ({
+        workspaceKey: workspace.key,
+        path: targets.byKey[workspace.key],
+        extraPaths: [],
+      }))
+  // 一次性原子写入：工作区成员 + 多目录 environments + global 置顶/归档互斥合并（G-3 / I-36 / ADR-0027）。
   await writeWorkspaceStorageAtomic(home, async (current) => {
     await mergeImportedWorkspacesIntoStorage(current, {
       manifest,
-      targets,
+      targets: normalizedTargets,
       written: writtenSessions,
       platform: process.platform,
+      environmentIdByWorkspaceKey,
     })
     applyOrganizationStateToStorage(current, writtenSessions)
     return current
@@ -394,6 +418,27 @@ async function cmdImport(options) {
   const sessionRoot = join(options.home, 'sessions')
   const existingCwdById = await scanExistingSessionIds(sessionRoot)
   const nonJsonlSessionIds = await scanSqliteRoutedSessionIds(sessionRoot)
+  let existingStorage
+  try {
+    existingStorage = await readWorkspaceStorage(options.home)
+  } catch {
+    existingStorage = undefined
+  }
+  const resolvedTarget = resolve(options.target)
+  const existingRegisteredKeys = extractWorkspacesFromStorage(existingStorage).map((ws) => ws.path)
+  const prePlan = planImportTargets({
+    manifest,
+    targetRoot: resolvedTarget,
+    platform: process.platform,
+    registeredPathKeys: existingRegisteredKeys,
+    exists: (candidate) => existsSync(candidate),
+  })
+  const environmentIdByWorkspaceKey = await allocateWorkspaceEnvironmentIds(
+    existingStorage,
+    manifest,
+    prePlan.targets,
+    process.platform,
+  )
   // 与 host 共用同一导入流水线（ADR-0019）：四步判据 → 预检 → 原子写盘。
   const applied = await applyImport({
     buffer,
@@ -403,6 +448,7 @@ async function cmdImport(options) {
     existingSessionIds: [...existingCwdById.keys()],
     nonJsonlSessionIds,
     existingCwdById,
+    environmentIdByWorkspaceKey,
     policy: { session: options.overwrite === true ? 'overwrite' : 'skip' },
     backupRoot: join(options.home, 'dsh-pack-and-go-backup'),
   })
@@ -446,7 +492,13 @@ async function cmdImport(options) {
     }
   }
   // 决策 9（E 版）：全部工作区文件都还原（空工作区也保留）。
-  const updated = await updateWorkspaceRegistry(options.home, manifest, pathMap, sessions.written)
+  const updated = await updateWorkspaceRegistry(
+    options.home,
+    manifest,
+    applied.targets,
+    sessions.written,
+    environmentIdByWorkspaceKey,
+  )
 
   const migrated = sessions.written.filter(
     (written) => typeof written.migrateFrom === 'string',
@@ -491,7 +543,7 @@ async function cmdRepair(options) {
   for (const project of projects.filter((entry) => entry.isDirectory())) {
     const projectDir = join(sessionsRoot, project.name)
     const dirs = await readdir(projectDir, { withFileTypes: true }).catch(() => [])
-    for (const dir of dirs.filter((entry) => entry.isDirectory())) {
+    for (const dir of dirs.filter((entry) => entry.isDirectory() && !entry.name.includes('~deleting-'))) {
       const sessionDir = join(projectDir, dir.name)
       const files = await readdir(sessionDir).catch(() => [])
       const log = files.find((name) => /^session\.v\d+\.jsonl\.zstd$/.test(name))
@@ -572,6 +624,9 @@ async function main() {
         'no-attachments': { type: 'boolean' },
         'no-fork': { type: 'boolean' },
         full: { type: 'boolean' },
+        'no-full': { type: 'boolean' },
+        'extra-dirs': { type: 'boolean' },
+        'no-extra-dirs': { type: 'boolean' },
         exclude: { type: 'string' },
         'no-compress': { type: 'boolean' },
         'no-preflight': { type: 'boolean' },

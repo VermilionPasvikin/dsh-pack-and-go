@@ -117,15 +117,135 @@ export async function writeWorkspaceStorageAtomic(dshHome, mutator) {
 }
 
 /**
+ * 从已解析的 `storages/workspace.json` 提取工作区清单，兼容 v2（`entry.path`）与
+ * v3（`entry.defaultEnvironmentId` → `tables.environments[id].resources`）。
+ * @param {object | undefined | null} storage
+ * @returns {Array<{
+ *   id: string,
+ *   title: string,
+ *   path: string,
+ *   extraPaths: string[],
+ *   defaultEnvironmentId: string | null,
+ *   sessionIds: string[]
+ * }>}
+ */
+export function extractWorkspacesFromStorage(storage) {
+  if (!storage || typeof storage !== 'object') return []
+  const tables = storage.tables?.workspaces
+  if (!tables || typeof tables !== 'object') return []
+  const environments =
+    storage.tables?.environments && typeof storage.tables.environments === 'object'
+      ? storage.tables.environments
+      : {}
+  const global = storage.global ?? {}
+  const ids = Array.isArray(global.workspaceIds) ? global.workspaceIds : Object.keys(tables)
+  const workspaces = []
+  for (const id of ids) {
+    const entry = tables[id]
+    if (!entry || typeof entry !== 'object') continue
+    let mainPath = ''
+    const extraPaths = []
+    let defaultEnvironmentId = null
+    if (typeof entry.defaultEnvironmentId === 'string' && entry.defaultEnvironmentId.length > 0) {
+      defaultEnvironmentId = entry.defaultEnvironmentId
+      const env = environments[defaultEnvironmentId]
+      const resources = Array.isArray(env?.resources) ? env.resources : []
+      const seen = new Set()
+      for (const resource of resources) {
+        if (resource?.kind !== 'dir' || typeof resource.path !== 'string' || resource.path.length === 0) {
+          continue
+        }
+        if (mainPath.length === 0) {
+          mainPath = resource.path
+          seen.add(resource.path)
+        } else if (!seen.has(resource.path)) {
+          seen.add(resource.path)
+          extraPaths.push(resource.path)
+        }
+      }
+    }
+    if (mainPath.length === 0 && typeof entry.path === 'string' && entry.path.length > 0) {
+      mainPath = entry.path
+    }
+    if (mainPath.length === 0) continue
+    workspaces.push({
+      id,
+      title: typeof entry.title === 'string' ? entry.title : '',
+      path: mainPath,
+      extraPaths,
+      defaultEnvironmentId,
+      sessionIds: Array.isArray(entry.sessionIds) ? [...entry.sessionIds] : [],
+    })
+  }
+  return workspaces
+}
+
+function normalizeWorkspaceKeyForMatch(canonical, platform) {
+  const trimmed = String(canonical ?? '').replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+  return platform === 'win32' ? trimmed.toLowerCase() : trimmed
+}
+
+/**
+ * 为导入工作区预分配目标 `defaultEnvironmentId`（复用匹配到的已有工作区环境 ID，
+ * 新工作区分配新 UUID），供 CLI 单遍写入会话 `environment/change.data.id` 与 v3 `workspace.json`。
+ * @param {object | undefined | null} storage
+ * @param {object} manifest
+ * @param {Array<{ workspaceKey: string, path: string }>} targets
+ * @param {string} [platform]
+ * @returns {Promise<Map<string, string>>}
+ */
+export async function allocateWorkspaceEnvironmentIds(
+  storage,
+  manifest,
+  targets = [],
+  platform = process.platform,
+) {
+  const canonicalKey = async (rawPath) => {
+    if (typeof rawPath !== 'string' || rawPath.length === 0) return null
+    let canonical
+    try {
+      canonical = await realpath(rawPath)
+    } catch {
+      canonical = resolve(rawPath)
+    }
+    return normalizeWorkspaceKeyForMatch(canonical, platform)
+  }
+  const existingEnvIdByPathKey = new Map()
+  for (const ws of extractWorkspacesFromStorage(storage)) {
+    const key = await canonicalKey(ws.path)
+    if (key !== null && !existingEnvIdByPathKey.has(key)) {
+      existingEnvIdByPathKey.set(key, ws.defaultEnvironmentId || randomUUID())
+    }
+  }
+  const targetByKey = new Map((targets ?? []).map((target) => [target.workspaceKey, target]))
+  const result = new Map()
+  for (const workspace of manifest?.workspaces ?? []) {
+    const target = targetByKey.get(workspace.key)
+    if (!target || typeof target.path !== 'string') continue
+    const key = await canonicalKey(target.path)
+    const existing = key !== null ? existingEnvIdByPathKey.get(key) : undefined
+    const envId = existing ?? randomUUID()
+    if (key !== null && !existingEnvIdByPathKey.has(key)) existingEnvIdByPathKey.set(key, envId)
+    result.set(workspace.key, envId)
+  }
+  return result
+}
+
+/**
  * 把本次导入的工作区与会话挂接合并进已解析的 `workspace.json` 数据（与 CLI/Host 共用）。
- * 仅操作 `data.tables.workspaces` 与 `data.global.workspaceIds` / `sessionIds`；
+ * 兼容 v2 与 v3：
+ * - 若原存储显式为 v2（`unit.version === 2` 且无 `tables.environments`），保持 v2 写回；
+ * - 否则统一按 DSH 0.4.0 原生 v3 写出（`tables.workspaces` 含 `defaultEnvironmentId` 且不写 `path`，
+ *   `tables.environments` 存 `resources: [mainDir, ...extraDirs]`）。
  * 绝不登记 `_ungrouped`（它不在 manifest.workspaces 中）。
  * @param {object} data
  * @param {{
  *   manifest: object,
- *   targets: Array<{ workspaceKey: string, path: string }>,
+ *   targets: Array<{ workspaceKey: string, path: string, extraPaths?: string[] }>,
  *   written: Array<{ id: string, targetId: string, action?: string }>,
- *   platform?: string
+ *   platform?: string,
+ *   environmentIdByWorkspaceKey?: Map<string, string> | Record<string, string>,
+ *   realpathFn?: (p: string) => Promise<string>
  * }} input
  * @returns {Promise<object>}
  */
@@ -135,27 +255,51 @@ export async function mergeImportedWorkspacesIntoStorage(data, input) {
   }
   const { manifest, targets = [], written = [] } = input
   const platform = input.platform ?? process.platform
-  const canonicalWorkspaceKey = async (rawPath) => {
+  const realpathOp = typeof input.realpathFn === 'function' ? input.realpathFn : realpath
+  const isV2 =
+    data.unit?.version === 2 &&
+    !(data.tables.environments && typeof data.tables.environments === 'object')
+  const canonicalize = async (rawPath) => {
     if (typeof rawPath !== 'string' || rawPath.length === 0) return null
-    let canonical
     try {
-      canonical = await realpath(rawPath)
+      return await realpathOp(rawPath)
     } catch {
-      canonical = resolve(rawPath)
+      return resolve(rawPath)
     }
-    const trimmed = canonical.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
-    return platform === 'win32' ? trimmed.toLowerCase() : trimmed
+  }
+  const canonicalWorkspaceKey = async (rawPath) => {
+    const canonical = await canonicalize(rawPath)
+    if (canonical === null) return null
+    return normalizeWorkspaceKeyForMatch(canonical, platform)
+  }
+  const getPreallocatedEnvId = (workspaceKey) => {
+    const src = input.environmentIdByWorkspaceKey
+    if (!src) return undefined
+    if (src instanceof Map) return src.get(workspaceKey)
+    if (typeof src === 'object' && typeof src[workspaceKey] === 'string') return src[workspaceKey]
+    return undefined
   }
   const tables = data.tables.workspaces
+  const environments = isV2
+    ? null
+    : (data.tables.environments && typeof data.tables.environments === 'object'
+        ? data.tables.environments
+        : (data.tables.environments = {}))
+  if (!isV2 && (!data.unit || data.unit.name === 'workspace')) {
+    data.unit = { name: 'workspace', version: 3 }
+  }
   const global = data.global ?? (data.global = {})
   const ids = Array.isArray(global.workspaceIds)
     ? global.workspaceIds
     : (global.workspaceIds = [])
 
+  const extracted = extractWorkspacesFromStorage(data)
   const idByPathKey = new Map()
-  for (const key of Object.keys(tables)) {
-    const existingKey = await canonicalWorkspaceKey(tables[key]?.path)
-    if (existingKey !== null && !idByPathKey.has(existingKey)) idByPathKey.set(existingKey, key)
+  const existingPathStrings = []
+  for (const ws of extracted) {
+    existingPathStrings.push(ws.path)
+    const existingKey = await canonicalWorkspaceKey(ws.path)
+    if (existingKey !== null && !idByPathKey.has(existingKey)) idByPathKey.set(existingKey, ws.id)
   }
   const targetByKey = new Map(targets.map((target) => [target.workspaceKey, target]))
   const tableIdByWorkspaceKey = new Map()
@@ -163,26 +307,85 @@ export async function mergeImportedWorkspacesIntoStorage(data, input) {
     const target = targetByKey.get(workspace.key)
     if (!target || typeof target.path !== 'string') continue
     const targetPath = target.path
-    const targetPathKey = await canonicalWorkspaceKey(targetPath)
+    const canonicalMain = (await canonicalize(targetPath)) ?? resolve(targetPath)
+    const targetPathKey = normalizeWorkspaceKeyForMatch(canonicalMain, platform)
+    const importedExtras = Array.isArray(target.extraPaths) ? target.extraPaths : []
+    const now = new Date().toISOString()
+
     let id = targetPathKey === null ? undefined : idByPathKey.get(targetPathKey)
     if (!id) {
       const resolved = resolveWorkspaceTitle({
         title: workspace.title,
         targetPath,
-        existingPathKeys: Object.values(tables).map((entry) => entry.path),
+        existingPathKeys: existingPathStrings,
         existingTitles: Object.values(tables).map((entry) => entry.title),
       })
       id = randomUUID()
-      const now = new Date().toISOString()
-      tables[id] = {
-        path: targetPath,
-        title: resolved.title,
-        sessionIds: [],
+      if (isV2) {
+        tables[id] = {
+          path: targetPath,
+          title: resolved.title,
+          sessionIds: [],
+          createdAt: now,
+          updatedAt: now,
+        }
+      } else {
+        const envId = getPreallocatedEnvId(workspace.key) ?? randomUUID()
+        const seenRes = new Set([normalizeWorkspaceKeyForMatch(canonicalMain, platform)])
+        const resources = [{ kind: 'dir', path: canonicalMain }]
+        for (const extraPath of importedExtras) {
+          const canonicalExtra = await canonicalize(extraPath)
+          if (!canonicalExtra) continue
+          const extraKey = normalizeWorkspaceKeyForMatch(canonicalExtra, platform)
+          if (seenRes.has(extraKey)) continue
+          seenRes.add(extraKey)
+          resources.push({ kind: 'dir', path: canonicalExtra })
+        }
+        environments[envId] = { resources, createdAt: now, updatedAt: now }
+        tables[id] = {
+          title: resolved.title,
+          defaultEnvironmentId: envId,
+          sessionIds: [],
+          createdAt: now,
+          updatedAt: now,
+        }
+      }
+      ids.push(id)
+      existingPathStrings.push(canonicalMain)
+      if (targetPathKey !== null) idByPathKey.set(targetPathKey, id)
+    } else if (!isV2 && importedExtras.length > 0 && tables[id]) {
+      const existingEntry = tables[id]
+      let envId = existingEntry.defaultEnvironmentId
+      if (typeof envId !== 'string' || envId.length === 0) {
+        envId = getPreallocatedEnvId(workspace.key) ?? randomUUID()
+        existingEntry.defaultEnvironmentId = envId
+      }
+      const env = environments[envId] ?? {
+        resources: [{ kind: 'dir', path: canonicalMain }],
         createdAt: now,
         updatedAt: now,
       }
-      ids.push(id)
-      if (targetPathKey !== null) idByPathKey.set(targetPathKey, id)
+      const currentResources = Array.isArray(env.resources) && env.resources.length > 0
+        ? [...env.resources]
+        : [{ kind: 'dir', path: canonicalMain }]
+      const seenRes = new Set(
+        currentResources
+          .filter((r) => r?.kind === 'dir' && typeof r.path === 'string')
+          .map((r) => normalizeWorkspaceKeyForMatch(r.path, platform)),
+      )
+      let changed = false
+      for (const extraPath of importedExtras) {
+        const canonicalExtra = await canonicalize(extraPath)
+        if (!canonicalExtra) continue
+        const extraKey = normalizeWorkspaceKeyForMatch(canonicalExtra, platform)
+        if (seenRes.has(extraKey)) continue
+        seenRes.add(extraKey)
+        currentResources.push({ kind: 'dir', path: canonicalExtra })
+        changed = true
+      }
+      if (changed || !environments[envId]) {
+        environments[envId] = { ...env, resources: currentResources, updatedAt: now }
+      }
     }
     tableIdByWorkspaceKey.set(workspace.key, id)
   }

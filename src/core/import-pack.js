@@ -159,6 +159,17 @@ export async function importSessionsToDisk(input) {
     )
   }
 
+  const envIdByWorkspaceKey = input.environmentIdByWorkspaceKey
+  const lookupEnvId = (workspaceKey) => {
+    if (!envIdByWorkspaceKey || typeof workspaceKey !== 'string') return undefined
+    if (envIdByWorkspaceKey instanceof Map) return envIdByWorkspaceKey.get(workspaceKey)
+    if (typeof envIdByWorkspaceKey === 'object' && typeof envIdByWorkspaceKey[workspaceKey] === 'string') {
+      return envIdByWorkspaceKey[workspaceKey]
+    }
+    return undefined
+  }
+  const extraMappingsByWorkspaceKey = input.extraPathMappingsByWorkspaceKey
+
   const totalSessions = plan.sessions.filter((session) => session.action !== 'skip').length
   let doneSessions = 0
   for (const session of plan.sessions) {
@@ -217,10 +228,12 @@ export async function importSessionsToDisk(input) {
     let cwdEventsRewritten = 0
     let fileRefsRewritten = 0
     let agentStateRewritten = 0
+    let hasEnvironmentEvent = false
+    let appliedEnvironmentId = null
     if (!isLegacySession) {
-      // 单趟重绑定（G-1/G-4）：统一 LOCALIZE_ENV，不再按跨/同平台门控。
+      // 单趟重绑定（G-1/G-4/ADR-0027）：统一 LOCALIZE_ENV，不再按跨/同平台门控。
       // 仅当明确给出目标 cwd 且源 cwd 存在时才启用路径映射规则；其余情况
-      // 只做环境归一化（stripRemoteHost + normalizeAutoPermissions）。
+      // 只做环境归一化（stripRemoteHost + normalizeAutoPermissions + environment/change）。
       const sourcePlatform = manifest.source.platform
       const enablePathMapping =
         session.targetCwd !== undefined &&
@@ -228,6 +241,14 @@ export async function importSessionsToDisk(input) {
         source.cwd.length > 0 &&
         typeof effectiveCwd === 'string' &&
         effectiveCwd.length > 0
+      const extraPathMappings =
+        source?.workspaceKey !== undefined && extraMappingsByWorkspaceKey
+          ? (extraMappingsByWorkspaceKey instanceof Map
+              ? extraMappingsByWorkspaceKey.get(source.workspaceKey)
+              : extraMappingsByWorkspaceKey[source.workspaceKey]) ?? []
+          : []
+      const targetEnvironmentId =
+        source?.workspaceKey !== undefined ? lookupEnvId(source.workspaceKey) : undefined
       const rebound = rebindSessionBuffer(packed, {
         headerPatch: patch,
         ...(enablePathMapping
@@ -238,14 +259,18 @@ export async function importSessionsToDisk(input) {
               targetPlatform,
               rewriteWorkingDirs: true,
               rewriteFileRefs: true,
+              ...(extraPathMappings.length > 0 ? { extraPathMappings } : {}),
             }
           : {}),
         localizeEnv: true,
+        ...(targetEnvironmentId ? { targetEnvironmentId } : {}),
       })
       finalData = rebound.buffer
       cwdEventsRewritten = rebound.cwdEventsRewritten
       fileRefsRewritten = rebound.fileRefsRewritten
       agentStateRewritten = rebound.agentStateNormalized
+      hasEnvironmentEvent = rebound.hasEnvironmentEvent === true
+      appliedEnvironmentId = rebound.appliedEnvironmentId ?? null
     }
 
     let backupPath
@@ -304,6 +329,7 @@ export async function importSessionsToDisk(input) {
       ...(cwdEventsRewritten > 0 ? { cwdEventsRewritten } : {}),
       ...(fileRefsRewritten > 0 ? { fileRefsRewritten } : {}),
       ...(agentStateRewritten > 0 ? { agentStateRewritten } : {}),
+      ...(hasEnvironmentEvent ? { hasEnvironmentEvent: true, appliedEnvironmentId } : {}),
     })
     doneSessions += 1
     progress.emit({
@@ -406,9 +432,19 @@ export async function applyImport(input) {
     reserved,
   })
 
-  const pathMap = { byKey: {} }
+  const pathMap = { byKey: {}, byRoot: planned.byRoot }
+  const extraPathMappingsByWorkspaceKey = new Map()
   for (const target of planned.targets) {
     pathMap.byKey[target.workspaceKey] = target.path
+    if (Array.isArray(target.extraTargets) && target.extraTargets.length > 0) {
+      extraPathMappingsByWorkspaceKey.set(
+        target.workspaceKey,
+        target.extraTargets.map((extra) => ({
+          fromCwd: extra.sourcePath,
+          toCwd: extra.targetPath,
+        })),
+      )
+    }
   }
   if (typeof planned.ungroupedPath === 'string') pathMap.ungroupedPath = planned.ungroupedPath
 
@@ -464,6 +500,8 @@ export async function applyImport(input) {
     existingWorkspacePaths: registeredPathKeys,
     existingCwdById,
     policy: input.policy,
+    environmentIdByWorkspaceKey: input.environmentIdByWorkspaceKey,
+    extraPathMappingsByWorkspaceKey,
     backupRoot,
     now,
     onProgress,
@@ -476,6 +514,9 @@ export async function applyImport(input) {
   for (const target of planned.targets) {
     if (target.action === 'skip') continue
     await mkdir(target.path, { recursive: true })
+    for (const extraTarget of target.extraTargets ?? []) {
+      await mkdir(extraTarget.targetPath, { recursive: true })
+    }
   }
   // 未归组会话落到 `<targetRoot>/_ungrouped`（不登记为工作区，G-2 / I-13）。
   const hasUngroupedWritten = sessions.written.some(

@@ -1096,3 +1096,118 @@ test('C-03：同一 DSH_HOME 下 Host 导出与 CLI --include-files 语义闭包
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('ADR-0027：CLI v3 多目录工作区 export/import（含 environment/change 单遍对齐、--no-extra-dirs 与 ~deleting- 过滤）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-cli-v3-'))
+  try {
+    const srcHome = join(dir, 'src-home')
+    const mainDir = join(dir, 'src-main')
+    const extraDir = join(dir, 'src-extra')
+    await mkdir(join(srcHome, 'storages'), { recursive: true })
+    await mkdir(mainDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+    await writeFile(join(mainDir, 'app.js'), 'main-app')
+    await writeFile(join(extraDir, 'lib.js'), 'extra-lib')
+
+    const srcEnvId = 'env-cli-src-001'
+    const header = {
+      type: 'session',
+      version: 4,
+      id: 's-cli-v3',
+      createdAt: 1700000000000,
+      isSeeded: false,
+      delegationDepth: 0,
+      cwd: mainDir,
+    }
+    const sessionBuf = Buffer.concat([
+      zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(header)}\n`)),
+      zlib.zstdCompressSync(
+        Buffer.from(`${JSON.stringify({ type: 'environment/change', seq: 1, data: { id: srcEnvId } })}\n`),
+      ),
+    ])
+    const projKey = projectKey(mainDir)
+    const sDir = join(srcHome, 'sessions', projKey, 's-cli-v3')
+    await mkdir(sDir, { recursive: true })
+    await writeFile(join(sDir, 'session.v4.jsonl.zstd'), sessionBuf)
+
+    // 注入 ~deleting- 残留目录：CLI export 必须忽略它
+    const delDir = join(srcHome, 'sessions', projKey, 's-ghost~deleting-999')
+    await mkdir(delDir, { recursive: true })
+    await writeFile(
+      join(delDir, 'session.v4.jsonl.zstd'),
+      sessionBytes('s-ghost', mainDir),
+    )
+
+    await writeFile(
+      join(srcHome, 'storages', 'workspace.json'),
+      JSON.stringify({
+        unit: { name: 'workspace', version: 3 },
+        global: { initialized: true, workspaceIds: ['w-v3'], archivedSessionIds: [], pinnedSessionIds: [] },
+        tables: {
+          workspaces: {
+            'w-v3': { title: 'V3Proj', defaultEnvironmentId: srcEnvId, sessionIds: ['s-cli-v3'], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+          },
+          environments: {
+            [srcEnvId]: {
+              resources: [{ kind: 'dir', path: mainDir }, { kind: 'dir', path: extraDir }],
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          },
+        },
+      }),
+    )
+
+    const packPath = join(dir, 'v3.dshpack')
+    const exp = runCli(['export', '--home', srcHome, '--out', packPath, '--include-files'])
+    assert.equal(exp.status, 0, exp.stderr)
+    const packZip = readZip(await readFile(packPath))
+    const manifest = JSON.parse(packZip.entries.find((e) => e.name === 'manifest.json').data.toString('utf8'))
+    assert.deepEqual(manifest.sessions.map((s) => s.id), ['s-cli-v3'])
+    assert.equal(manifest.workspaces[0].extraDirectories.length, 1)
+    assert.ok(packZip.entries.some((e) => e.name === 'workspaces/ws-1/extra/0/files/lib.js'))
+
+    // --no-extra-dirs 不应包含附加目录
+    const noExtraPack = join(dir, 'v3-no-extra.dshpack')
+    const expNoExtra = runCli(['export', '--home', srcHome, '--out', noExtraPack, '--include-files', '--no-extra-dirs'])
+    assert.equal(expNoExtra.status, 0, expNoExtra.stderr)
+    const noExtraZip = readZip(await readFile(noExtraPack))
+    assert.equal(noExtraZip.entries.some((e) => e.name.includes('/extra/')), false)
+
+    // CLI import 到全新 v3 workspace.json
+    const dstHome = join(dir, 'dst-home')
+    const dstTarget = join(dir, 'dst-target')
+    await mkdir(join(dstHome, 'storages'), { recursive: true })
+    await mkdir(dstTarget, { recursive: true })
+    await writeFile(
+      join(dstHome, 'storages', 'workspace.json'),
+      JSON.stringify({
+        unit: { name: 'workspace', version: 3 },
+        global: { initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] },
+        tables: { workspaces: {}, environments: {} },
+      }),
+    )
+    const imp = runCli(['import', '--home', dstHome, '--pack', packPath, '--target', dstTarget])
+    assert.equal(imp.status, 0, imp.stderr)
+    const dstStorage = JSON.parse(await readFile(join(dstHome, 'storages', 'workspace.json'), 'utf8'))
+    assert.equal(dstStorage.unit.version, 3)
+    const wsId = dstStorage.global.workspaceIds[0]
+    const wsEntry = dstStorage.tables.workspaces[wsId]
+    assert.equal(wsEntry.path, undefined, 'v3 workspace 记录不得写入旧 path 字段')
+    const envId = wsEntry.defaultEnvironmentId
+    assert.notEqual(envId, srcEnvId)
+    assert.equal(dstStorage.tables.environments[envId].resources.length, 2)
+    assert.equal(await readFile(join(dstTarget, 'src-extra', 'lib.js'), 'utf8'), 'extra-lib')
+
+    // 会话中的 environment/change.data.id 必须精确等于目标 workspace.json 的 defaultEnvironmentId
+    const importedProjects = await readdir(join(dstHome, 'sessions'))
+    const logPath = join(dstHome, 'sessions', importedProjects[0], 's-cli-v3', 'session.v4.jsonl.zstd')
+    const logBuf = await readFile(logPath)
+    const frames = scanFrames(logBuf)
+    const eventLines = frames.slice(1).flatMap((f) => zlib.zstdDecompressSync(logBuf.subarray(f.start, f.end)).toString('utf8').split('\n').filter(Boolean))
+    const envEvent = eventLines.map((l) => JSON.parse(l)).find((e) => e.type === 'environment/change')
+    assert.equal(envEvent.data.id, envId)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

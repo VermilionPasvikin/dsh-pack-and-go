@@ -45,14 +45,15 @@ import {
   writeWorkspaceStorageAtomic,
   mergeImportedWorkspacesIntoStorage,
   applyOrganizationStateToStorage,
+  rebindSessionBuffer,
 } from '../core/index.js'
 import { ERROR_CODES, MoverError } from '../core/errors.js'
 import { createProgressEvent } from '../core/progress.js'
-import { loadCatalog } from './catalog.js'
+import { loadCatalog, readHostWorkspaceDirectories } from './catalog.js'
 import { registerWorkspaces } from './register.js'
 
 const USAGE =
-  '用法：mover export <目标> [--files|--include-files] [--full] [--no-compress] [--no-preflight] [--exclude a,b] [--attachments|--no-attachments] [--name 名称] [--workspace 目录 …] ' +
+  '用法：mover export <目标> [--files|--include-files] [--full|--no-full] [--extra-dirs|--no-extra-dirs] [--no-compress] [--no-preflight] [--exclude a,b] [--attachments|--no-attachments] [--name 名称] [--workspace 目录 …] ' +
   '| mover import <迁移包> <目标目录> [--overwrite] | mover list | mover find <目录> | mover size <目录…> | mover inspect <迁移包>'
 
 function timestamp() {
@@ -195,6 +196,19 @@ export async function exportWorkspacesOnly(deps, targetPath, workspacePaths, opt
   const progress = progressContext(options)
   try {
     const platform = deps.platform ?? process.platform
+    const workspaceExtraPathsByPath = new Map()
+    if (options.includeExtraDirs !== false && typeof deps.workspaceRegistry?.list === 'function') {
+      try {
+        for (const ws of deps.workspaceRegistry.list()) {
+          const dirs = readHostWorkspaceDirectories(ws, deps.workspaceRegistry)
+          if (dirs.path && dirs.extraPaths.length > 0) {
+            workspaceExtraPathsByPath.set(dirs.path, dirs.extraPaths)
+          }
+        }
+      } catch {
+        // 忽略读取异常
+      }
+    }
     let exported
     try {
       exported = await collectExportClosure({
@@ -204,6 +218,8 @@ export async function exportWorkspacesOnly(deps, targetPath, workspacePaths, opt
         dshVersion: deps.dshVersion ?? 'unknown',
         machineName: resolveMachineName(options),
         workspacePaths: paths,
+        workspaceExtraPathsByPath,
+        includeExtraDirs: options.includeExtraDirs !== false,
         preflight: options.preflight !== false,
         strict: options.strict === true,
         scanOptions: buildExportScanOptions(options),
@@ -228,6 +244,16 @@ export async function exportWorkspacesOnly(deps, targetPath, workspacePaths, opt
         })
         totalPlanBytes += file.size ?? 0
       }
+      for (const extra of workspace.extraDirectories ?? []) {
+        for (const file of extra.files ?? []) {
+          planItems.push({
+            kind: 'workspace-file',
+            path: `workspaces/${workspace.key}/extra/${extra.index}/files/${file.relPath}`,
+            size: file.size ?? 0,
+          })
+          totalPlanBytes += file.size ?? 0
+        }
+      }
     }
     const plan = {
       mode: 'workspaces',
@@ -239,6 +265,14 @@ export async function exportWorkspacesOnly(deps, targetPath, workspacePaths, opt
     for (const workspace of workspaces) {
       for (const file of workspace.files ?? []) {
         sourcePaths[`workspaces/${workspace.key}/files/${file.relPath}`] = join(workspace.scanRoot, file.relPath)
+      }
+      for (const extra of workspace.extraDirectories ?? []) {
+        for (const file of extra.files ?? []) {
+          sourcePaths[`workspaces/${workspace.key}/extra/${extra.index}/files/${file.relPath}`] = join(
+            extra.scanRoot,
+            file.relPath,
+          )
+        }
       }
     }
     progress.ensureActive()
@@ -429,8 +463,17 @@ export async function exportAllSessions(
       registryList = []
     }
     const workspacesInput = (Array.isArray(registryList) ? registryList : [])
-      .filter((item) => item && typeof item.path === 'string' && item.path.length > 0)
-      .map((item) => ({ path: item.path, title: item.title }))
+      .map((item) => {
+        const dirs = readHostWorkspaceDirectories(item, deps.workspaceRegistry)
+        if (!dirs.path) return null
+        return {
+          path: dirs.path,
+          extraPaths: dirs.extraPaths,
+          sessionIds: Array.isArray(item?.sessionIds) ? [...item.sessionIds] : [],
+          title: item.title,
+        }
+      })
+      .filter(Boolean)
     const organization = await readHostOrganization(deps)
     let exported
     try {
@@ -446,6 +489,7 @@ export async function exportAllSessions(
         pinnedSessionIds: organization.pinnedSessionIds,
         archivedSessionIds: organization.archivedSessionIds,
         includeFiles,
+        includeExtraDirs: options.includeExtraDirs !== false,
         includeFork: options.includeFork !== false,
         includeAttachments: options.attachments !== false,
         preflight: options.preflight !== false,
@@ -550,16 +594,17 @@ export async function exportAllSessions(
  * @param {string[]} directories
  * @returns {Promise<{ kind: 'success'|'error', text: string }>}
  */
-export async function measureWorkspaces(directories) {
+export async function measureWorkspaces(directories, options = {}) {
   if (!Array.isArray(directories) || directories.length === 0) {
     return errorResult('缺少目录路径。')
   }
+  const scanOptions = buildExportScanOptions(options)
   try {
     const items = []
     for (const directory of directories) {
       if (typeof directory !== 'string' || directory.length === 0) continue
       try {
-        const scan = await scanWorkspace(directory)
+        const scan = await scanWorkspace(directory, scanOptions)
         const fileCount =
           typeof scan.files === 'number'
             ? scan.files
@@ -656,7 +701,9 @@ export async function inspectPack(deps, packPath, targetRoot) {
       // 同上
     }
     const registeredPathKeys = new Set(
-      registryWorkspaces.map((workspace) => normalizePathKey(workspace.path)),
+      registryWorkspaces
+        .map((workspace) => normalizePathKey(readHostWorkspaceDirectories(workspace, deps.workspaceRegistry).path))
+        .filter((k) => k.length > 0),
     )
 
     const target =
@@ -686,8 +733,8 @@ export async function inspectPack(deps, packPath, targetRoot) {
     const previewTargets = []
     {
       const existingPathKeys = registryWorkspaces
-        .map((workspace) => workspace?.path)
-        .filter((value) => typeof value === 'string')
+        .map((workspace) => readHostWorkspaceDirectories(workspace, deps.workspaceRegistry).path)
+        .filter((value) => typeof value === 'string' && value.length > 0)
       const existingTitles = new Set(
         registryWorkspaces
           .map((workspace) => workspace?.title)
@@ -848,7 +895,7 @@ export async function scanExistingSessionIds(sessionRoot) {
     } catch {
       continue
     }
-    for (const dir of dirs.filter((entry) => entry.isDirectory())) {
+    for (const dir of dirs.filter((entry) => entry.isDirectory() && !entry.name.includes('~deleting-'))) {
       const sessionDir = join(projectPath, dir.name)
       let files
       try {
@@ -904,7 +951,9 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
       (typeof deps.workspaceRegistry.list === 'function'
         ? deps.workspaceRegistry.list()
         : []
-      ).map((workspace) => normalizePathKey(workspace.path)),
+      )
+        .map((workspace) => normalizePathKey(readHostWorkspaceDirectories(workspace, deps.workspaceRegistry).path))
+        .filter((k) => k.length > 0),
     )
 
     const sessionRoot = join(resolveDshHome(deps), 'sessions')
@@ -996,25 +1045,58 @@ export async function importPack(deps, packPath, targetRoot, options = {}) {
     }
 
     const activeWorkspaces = manifest.workspaces
+    const targetByKey = new Map(applied.targets.map((item) => [item.workspaceKey, item]))
     const registered = await registerWorkspaces({
       workspaceRegistry: deps.workspaceRegistry,
       workspaces: activeWorkspaces.map((workspace) => ({
         key: workspace.key,
         title: workspace.title,
         targetPath: pathMap.byKey[workspace.key],
+        extraPaths: targetByKey.get(workspace.key)?.extraPaths ?? [],
       })),
     })
 
     const entityByKey = new Map(
       registered.registered.map((item) => [item.key, item.entity]),
     )
+    const envIdByKey = new Map(
+      registered.registered
+        .filter((item) => typeof item.defaultEnvironmentId === 'string' && item.defaultEnvironmentId.length > 0)
+        .map((item) => [item.key, item.defaultEnvironmentId]),
+    )
+    // DSH 0.4.0：registerWorkspaces 返回宿主真实分配/复用的 defaultEnvironmentId 后，
+    // 在唤醒/attach 会话之前原地原子校准已写入会话的 environment/change.data.id。
+    for (const written of sessions.written) {
+      if (written.hasEnvironmentEvent !== true) continue
+      const source = manifest.sessions.find((item) => item.id === written.id)
+      const realEnvId =
+        source?.workspaceKey !== undefined ? envIdByKey.get(source.workspaceKey) : undefined
+      if (!realEnvId || realEnvId === written.appliedEnvironmentId) continue
+      try {
+        const rawLog = await readFile(written.path)
+        const recalibrated = rebindSessionBuffer(rawLog, {
+          localizeEnv: false,
+          stripRemoteHost: false,
+          normalizeAutoPermissions: false,
+          rewriteEnvironment: true,
+          targetEnvironmentId: realEnvId,
+        })
+        if (recalibrated.totalRewritten > 0) {
+          await writeFile(written.path, recalibrated.buffer)
+          written.appliedEnvironmentId = realEnvId
+        }
+      } catch (envPatchError) {
+        console.error('[dsh-pack-and-go] environment/change recalibrate failed', written.targetId, envPatchError)
+      }
+    }
     // 包内未登记工作区时，按会话 cwd 匹配已有工作区，让 DSH 侧边栏能归组。
     const workspaceByPath = new Map()
     try {
       const allWorkspaces =
         typeof deps.workspaceRegistry.list === 'function' ? deps.workspaceRegistry.list() : []
       for (const workspace of allWorkspaces) {
-        workspaceByPath.set(normalizePathKey(workspace.path), workspace)
+        const dirs = readHostWorkspaceDirectories(workspace, deps.workspaceRegistry)
+        if (dirs.path) workspaceByPath.set(normalizePathKey(dirs.path), workspace)
       }
     } catch {
       // 列表不可用时只依赖包内 workspaceKey
@@ -1270,6 +1352,12 @@ export async function listCatalog(deps) {
       workspaces: catalog.workspaces.map((workspace) => ({
         path: workspace.path,
         title: workspace.title,
+        ...(Array.isArray(workspace.extraPaths) && workspace.extraPaths.length > 0
+          ? { extraPaths: workspace.extraPaths }
+          : {}),
+        ...(workspace.defaultEnvironmentId
+          ? { defaultEnvironmentId: workspace.defaultEnvironmentId }
+          : {}),
         sessions: workspace.sessions.map((session) => ({
           id: session.id,
           title: session.title,
@@ -1325,7 +1413,8 @@ export async function handleMover(deps, invocation) {
   if (sub === 'export') {
     const includeFiles = args.includes('--files') || args.includes('--include-files')
     const noFork = args.includes('--no-fork')
-    const full = args.includes('--full')
+    const full = args.includes('--full') && !args.includes('--no-full')
+    const includeExtraDirs = !args.includes('--no-extra-dirs')
     const noCompress = args.includes('--no-compress')
     // ADR-0012：预检默认执行，只有显式 --no-preflight 才跳过（P2-8 修的是
     // 命令入口此前用 `args.includes('--preflight')` 把默认值翻成了 false）。
@@ -1356,6 +1445,9 @@ export async function handleMover(deps, invocation) {
       '--include-files',
       '--no-fork',
       '--full',
+      '--no-full',
+      '--extra-dirs',
+      '--no-extra-dirs',
       '--no-compress',
       '--no-preflight',
       '--exclude',
@@ -1372,11 +1464,18 @@ export async function handleMover(deps, invocation) {
         !isWorkspaceValue(index),
     )
     if (workspacePaths.length > 0) {
-      return exportWorkspacesOnly(deps, rest[0], workspacePaths)
+      return exportWorkspacesOnly(deps, rest[0], workspacePaths, {
+        full,
+        includeExtraDirs,
+        excludedDirs,
+        compress: !noCompress,
+        preflight,
+      })
     }
     return exportAllSessions(deps, rest[0], rest.slice(1), includeFiles, {
       includeFork: !noFork,
       full,
+      includeExtraDirs,
       compress: !noCompress,
       preflight,
       excludedDirs,

@@ -190,3 +190,44 @@ test('C-04：已知可选字段类型/枚举非法抛 E_MANIFEST_INVALID', () =>
     expectCode(() => validateManifest(manifest), ERROR_CODES.MANIFEST_INVALID)
   }
 })
+
+test('ADR-0027：manifest.workspaces[].extraDirectories 合法通过、非法结构拒绝、缺失兼容', () => {
+  const manifest = validManifest()
+  manifest.workspaces[0].extraDirectories = [
+    {
+      index: 0,
+      title: 'shared-lib',
+      sourcePath: 'F:\\shared-lib',
+      fileCount: 3,
+      sizeBytes: 1024,
+      root: 'workspaces/ws-1/extra/0/files',
+    },
+  ]
+  assert.equal(validateManifest(manifest), true)
+
+  const badRoot = validManifest()
+  badRoot.workspaces[0].extraDirectories = [
+    {
+      index: 0,
+      title: 'bad',
+      sourcePath: 'F:\\bad',
+      fileCount: 0,
+      sizeBytes: 0,
+      root: 'workspaces/ws-2/extra/0/files',
+    },
+  ]
+  expectCode(() => validateManifest(badRoot), ERROR_CODES.MANIFEST_INVALID)
+
+  const traversal = validManifest()
+  traversal.workspaces[0].extraDirectories = [
+    {
+      index: 0,
+      title: 'bad',
+      sourcePath: 'F:\\bad',
+      fileCount: 0,
+      sizeBytes: 0,
+      root: 'workspaces/ws-1/extra/../files',
+    },
+  ]
+  expectCode(() => validateManifest(traversal), ERROR_CODES.MANIFEST_INVALID)
+})

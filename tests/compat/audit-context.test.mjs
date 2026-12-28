@@ -35,11 +35,11 @@ async function runScript(args) {
   return { status, stdout, stderr }
 }
 
-test('parseSpecContextTables：解析真实 SPEC 的三张表与计数（14 域 / 9 Header / 65 事件）', () => {
+test('parseSpecContextTables：解析真实 SPEC 的三张表与计数（14 域 / 9 Header / 66 事件）', () => {
   const spec = parseSpecContextTables(SPEC)
   assert.equal(spec.storageDomains.length, 14)
   assert.equal(spec.headerFields.length, 9)
-  assert.equal(spec.events.length, 65)
+  assert.equal(spec.events.length, 66)
   assert.deepEqual(
     [...spec.headerFields.map((row) => row.name)].sort(),
     ['agentPreset', 'createdAt', 'cwd', 'delegationDepth', 'id', 'isSeeded', 'origin', 'parentSession', 'version'],
@@ -53,9 +53,9 @@ test('parseSpecContextTables：解析真实 SPEC 的三张表与计数（14 域 
   // origin 行登记的枚举值
   assert.deepEqual([...spec.headerOrigins].sort(), ['rewind', 'side', 'subagent'])
   // 引导段汇总计数
-  assert.equal(spec.eventSummary?.total, 65)
+  assert.equal(spec.eventSummary?.total, 66)
   assert.equal(spec.eventSummary?.byPolicy.REMAP_PATH, 6)
-  assert.equal(spec.eventSummary?.byPolicy.LOCALIZE_ENV, 3)
+  assert.equal(spec.eventSummary?.byPolicy.LOCALIZE_ENV, 4)
   assert.equal(spec.eventSummary?.byPolicy.BOUNDARY_EXCLUDE, 2)
   assert.equal(spec.eventSummary?.byPolicy.VERBATIM, 54)
   // 每行策略均属于五类
@@ -64,10 +64,10 @@ test('parseSpecContextTables：解析真实 SPEC 的三张表与计数（14 域 
   }
 })
 
-test('validateSpecContextTables：真实 SPEC 通过且计数为 14/9/65', () => {
+test('validateSpecContextTables：真实 SPEC 通过且计数为 14/9/66', () => {
   const result = validateSpecContextTables(SPEC)
   assert.equal(result.ok, true, result.errors.join('\n'))
-  assert.deepEqual(result.counts, { storageDomains: 14, headerFields: 9, eventTypes: 65, headerOrigins: 3 })
+  assert.deepEqual(result.counts, { storageDomains: 14, headerFields: 9, eventTypes: 66, headerOrigins: 3 })
   assert.equal(result.sessionFormatVersion, 4)
 })
 
@@ -77,10 +77,10 @@ test('validateSpecContextTables：表内重复载体名 / 非法策略 / 计数�
   assert.ok(SPEC.includes(firstEventRow), '未找到用于重复注入的事件行')
   const dup = SPEC.replace(
     firstEventRow,
-    `${firstEventRow}\n| 66 | \`action-cards/decision\` | \`VERBATIM\` | 重复注入行 |`,
+    `${firstEventRow}\n| 67 | \`action-cards/decision\` | \`VERBATIM\` | 重复注入行 |`,
   )
   assert.notEqual(dup, SPEC, '注入重复事件失败')
-  // 66 行 vs 声明 65 应报总数漂移；同时事件名 `action-cards/decision` 重复
+  // 67 行 vs 声明 66 应报总数漂移；同时事件名 `action-cards/decision` 重复
   const dupResult = validateSpecContextTables(dup)
   assert.equal(dupResult.ok, false)
   assert.ok(dupResult.errors.some((e) => /事件总数漂移/.test(e)), dupResult.errors.join('\n'))
@@ -127,22 +127,22 @@ test('diffContextInventories：样本一致时差集为空', () => {
   assert.deepEqual(diff.storageDomains.unclassified, [])
   assert.deepEqual(diff.storageDomains.specOnlyExcluded, [])
   assert.deepEqual(diff.storageDomains.specOnlyActive, [])
-  assert.equal(diff.eventTypes.upstreamCount, 65)
-  assert.equal(diff.eventTypes.specCount, 65)
+  assert.equal(diff.eventTypes.upstreamCount, 66)
+  assert.equal(diff.eventTypes.specCount, 66)
   assert.equal(diff.storageDomains.upstreamCount, 14)
   assert.equal(diff.storageDomains.specCount, 14)
   assert.deepEqual(diff.sessionFormatVersion, { upstream: 4, spec: 4, match: true })
 })
 
-test('diffContextInventories：注入第 66 种事件被精准检出 unclassified', () => {
+test('diffContextInventories：注入第 67 种事件被精准检出 unclassified', () => {
   const spec = parseSpecContextTables(SPEC)
   const upstream = buildUpstreamFromSpec(spec)
   upstream.eventTypes.push({ name: 'experimental/new-event', policy: 'VERBATIM' })
   const diff = diffContextInventories({ spec, upstream })
   assert.equal(diff.ok, false)
   assert.deepEqual(diff.eventTypes.unclassified, ['experimental/new-event'])
-  assert.equal(diff.eventTypes.upstreamCount, 66)
-  assert.equal(diff.eventTypes.specCount, 65)
+  assert.equal(diff.eventTypes.upstreamCount, 67)
+  assert.equal(diff.eventTypes.specCount, 66)
   assert.deepEqual(diff.eventTypes.staleInSpec, [])
 })
 
@@ -212,7 +212,7 @@ test('audit-context CLI --spec-only：退出码 0，stdout 最后一行是合法
   assert.equal(parsed.ok, true)
   assert.equal(parsed.counts.storageDomains, 14)
   assert.equal(parsed.counts.headerFields, 9)
-  assert.equal(parsed.counts.eventTypes, 65)
+  assert.equal(parsed.counts.eventTypes, 66)
 })
 
 test('audit-context：离线 --spec-only 应快速完成（<50ms 的宽松上限 3000ms，覆盖 node 启动）', async () => {
@@ -223,8 +223,8 @@ test('audit-context：离线 --spec-only 应快速完成（<50ms 的宽松上限
   assert.ok(elapsed < 3000, `--spec-only 耗时 ${elapsed.toFixed(0)}ms 过长`)
 })
 
-test('audit-context CLI --target 0.3.0-rc.4：0.3.0-rc.4 差集归零且 0 个 unclassified（需网络）', { skip: !NETWORK }, async () => {
-  const result = await runScript(['--target', '0.3.0-rc.4'])
+test('audit-context CLI --target 0.4.0-rc.1：0.4.0-rc.1 差集归零且 0 个 unclassified（需网络）', { skip: !NETWORK }, async () => {
+  const result = await runScript(['--target', '0.4.0-rc.1'])
   assert.equal(result.status, 0, `stdout=${result.stdout}\nstderr=${result.stderr}`)
   const line = result.stdout.trim().split(/\r?\n/).at(-1)
   const report = JSON.parse(line)
@@ -236,7 +236,7 @@ test('audit-context CLI --target 0.3.0-rc.4：0.3.0-rc.4 差集归零且 0 个 u
   assert.deepEqual(report.headerFields.staleInSpec, [])
   assert.deepEqual(report.headerOrigins.staleInSpec, [])
   assert.deepEqual(report.storageDomains.specOnlyActive, [])
-  assert.equal(report.eventTypes.upstreamCount, 65)
+  assert.equal(report.eventTypes.upstreamCount, 66)
   assert.equal(report.headerFields.upstreamCount, 9)
   assert.equal(report.sessionFormatVersion.match, true)
 })

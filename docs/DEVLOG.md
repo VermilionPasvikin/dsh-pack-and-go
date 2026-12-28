@@ -547,3 +547,27 @@
 - `npm run check` 与 `node scripts/compat/audit-context.mjs --target 0.4.0-rc.1`（见提交前实测输出）。
 
 **状态**：轨道 β 第 1–4 步完成，静态上下文差集归零；下一步进入 Step 2 源码适配（未 `git push`）。
+
+---
+
+## 205 · 2026-04 · 适配 DSH 0.4.0 工作区 v3 多目录、environment/change 本地化与全量打包默认项
+
+**背景**：完成 Step 1（`ADR-0027` + `SPEC v2.2` + `audit-context --target 0.4.0-rc.1` 归零）后，按轨道 β 第 5 步全面适配核心库、Host 服务、独立 CLI 与 Web UI，并放宽 `engines.dsh` 至 `>=0.2.0 <0.5.0`（插件版本保持 `0.4.0`）。
+
+**变更**
+- `package.json`：`engines.dsh` 更新为 `">=0.2.0 <0.5.0"`。
+- `src/core/`：
+  - `manifest.js`：校验可选字段 `manifest.workspaces[].extraDirectories`（`SCHEMA_VERSION = 2` 不变，双向兼容）；
+  - `workspace-state.js`：新增 `extractWorkspacesFromStorage` 与 `allocateWorkspaceEnvironmentIds`；`mergeImportedWorkspacesIntoStorage` 兼容读写 v2 与 DSH 0.4.0 原生 v3（`tables.workspaces` 含 `defaultEnvironmentId` 且无 `path`，`tables.environments` 存 `[main, ...extras]`）；
+  - `plan-export.js` / `export-closure.js`：支持 `includeExtraDirs`（默认 `true`），按 `cwd`（含附加目录）优先匹配并保留 `sessionIds` 消歧与无 `cwd` 回退，支持 `workspaces/<key>/extra/<index>/files/...`；修复 `includeExtraDirs` TDZ；
+  - `plan-import.js` / `workspaces.js`：为 `extraDirectories` 规划冲突安全落点与 `byRoot` 映射，按需挂接字段（不破坏无附加目录的历史快照结构）；`restoreWorkspaceFiles` 复用 3×3 权限与备份逻辑还原附加目录；
+  - `session-rewrite.js` / `import-pack.js`：支持 `extraPathMappings` 与 `environment/change.data.id` 本地化重绑（`targetEnvironmentId` / 未分组新本地 UUID / `repair` 保留原值）。
+- `src/host/`：`catalog.js` 新增 `readHostWorkspaceDirectories` 兼容旧 `workspace.path` 与 0.4.0 `environments`；`register.js` 支持 `setResources` 写入附加目录并返回 `defaultEnvironmentId`；`commands.js` 在 `registerWorkspaces` 后原子校准 `environment/change.data.id`、支持 `--no-extra-dirs` / `--no-full`、过滤 `~deleting-` 残留目录；`exec-route.js` 透传 `options`；`index.js` 修复 `repairWorkspaceGrouping` 避免无 `.path` 崩溃与 `WorkspaceSessionOwnedError`。
+- `src/cli/index.js`：支持 v3 `workspace.json` 读写、预分配 `environmentIdByWorkspaceKey` 单遍对齐、`--extra-dirs`/`--no-extra-dirs`/`--no-full` 与 `~deleting-` 过滤。
+- `src/client/client.js`：导出页「高级选项」双导出模式均展示，「全量打包（不排除任何目录）」与「导出工作区附加目录」默认勾选（`true`）；同步读取 `baseline.environments` / `listCatalog` 的 `extraPaths` 并纳入体积测算与预览摘要。
+- 测试：`tests/compat/audit-context.test.mjs` 对齐 SPEC v2.2（14/9/66）；`tests/unit/{manifest,session-rewrite,register,commands}.test.mjs` 与 `tests/e2e/{client-render,cli}.test.mjs` 补齐 v3 多目录、`environment/change`、`~deleting-`、`repairWorkspaceGrouping` 与 UI 默认勾选项覆盖。
+
+**验证**
+- `npm run check` 与全量离线测试（见提交前实测输出）。
+
+**状态**：Step 2 完成；下一步进入 Step 3 探测、审计与 CI 夹具增强（未 `git push`）。

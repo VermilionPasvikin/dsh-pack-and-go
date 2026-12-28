@@ -94,6 +94,7 @@ export async function collectExportClosure(input = {}) {
     ? input.scanWorkspaceFn
     : scanWorkspace
   const scanOptions = input.scanOptions ?? {}
+  const includeExtraDirs = input.includeExtraDirs !== false
   const preflightEnabled = input.preflight !== false
   const strict = input.strict === true
   const warnings = [...(input.extraWarnings ?? [])]
@@ -195,6 +196,62 @@ export async function collectExportClosure(input = {}) {
           mode: entry.mode,
         })
       }
+      const extraList =
+        includeExtraDirs && input.workspaceExtraPathsByPath
+          ? (input.workspaceExtraPathsByPath instanceof Map
+              ? input.workspaceExtraPathsByPath.get(sourcePath) ??
+                input.workspaceExtraPathsByPath.get(canonical)
+              : input.workspaceExtraPathsByPath[sourcePath] ??
+                input.workspaceExtraPathsByPath[canonical]) ?? []
+          : []
+      const seenExtraKeys = new Set([exportPathKey(canonical, platform)])
+      const extraDirectories = []
+      let extraIndex = 0
+      for (const rawExtra of Array.isArray(extraList) ? extraList : []) {
+        if (typeof rawExtra !== 'string' || rawExtra.trim().length === 0) continue
+        let extraInfo
+        try {
+          extraInfo = await stat(rawExtra.trim())
+        } catch {
+          warnings.push(`附加目录不存在已跳过：${rawExtra.trim()}`)
+          continue
+        }
+        if (!extraInfo.isDirectory()) continue
+        let canonicalExtra = rawExtra.trim()
+        try {
+          canonicalExtra = await realpath(canonicalExtra)
+        } catch {
+          // 保留原路径
+        }
+        const extraKey = exportPathKey(canonicalExtra, platform)
+        if (seenExtraKeys.has(extraKey)) continue
+        seenExtraKeys.add(extraKey)
+        const extraScan = await scanAndPreflight(canonicalExtra)
+        if (!extraScan) continue
+        scannedCount += 1
+        const extraFiles = extraScan.entries.filter((entry) => entry.isDir !== true)
+        for (const entry of extraScan.entries.filter((item) => item.isDir === true)) {
+          extraEntries.push({
+            name: `workspaces/${key}/extra/${extraIndex}/files/${entry.relPath}/`,
+            isDir: true,
+            mode: entry.mode,
+          })
+        }
+        extraDirectories.push({
+          index: extraIndex,
+          title: basename(canonicalExtra) || `extra-${extraIndex}`,
+          sourcePath: canonicalExtra,
+          fileCount: extraFiles.length,
+          sizeBytes:
+            typeof extraScan.totalBytes === 'number'
+              ? extraScan.totalBytes
+              : extraFiles.reduce((sum, entry) => sum + (entry.size ?? 0), 0),
+          root: `workspaces/${key}/extra/${extraIndex}/files`,
+          files: extraFiles,
+          scanRoot: canonicalExtra,
+        })
+        extraIndex += 1
+      }
       workspaces.push({
         key,
         title: basename(canonical) || canonical,
@@ -206,6 +263,7 @@ export async function collectExportClosure(input = {}) {
             ? scan.totalBytes
             : files.reduce((sum, entry) => sum + (entry.size ?? 0), 0),
         root: `workspaces/${key}/files`,
+        ...(extraDirectories.length > 0 ? { extraDirectories } : {}),
         files,
         scanRoot: canonical,
       })
@@ -228,11 +286,28 @@ export async function collectExportClosure(input = {}) {
         `没有可导出的工作区（全部无法读取）：${describeSkippedWorkspaces(skippedWorkspaces)}`,
       )
     }
-    const manifestWorkspaces = workspaces.map(({ files, scanRoot, ...rest }) => rest)
+    const manifestWorkspaces = workspaces.map(({ files, scanRoot, extraDirectories, ...rest }) => ({
+      ...rest,
+      ...(Array.isArray(extraDirectories) && extraDirectories.length > 0
+        ? {
+            extraDirectories: extraDirectories.map(
+              ({ files: _f, scanRoot: _sr, ...extraRest }) => extraRest,
+            ),
+          }
+        : {}),
+    }))
     const sourcePaths = {}
     const planWorkspaces = workspaces.map((workspace) => ({
       key: workspace.key,
       files: workspace.files,
+      ...(Array.isArray(workspace.extraDirectories) && workspace.extraDirectories.length > 0
+        ? {
+            extraDirectories: workspace.extraDirectories.map((extra) => ({
+              index: extra.index,
+              files: extra.files,
+            })),
+          }
+        : {}),
     }))
     // 计划在返回后由调用方映射 sourcePaths（scanRoot + files）——此处返回 files 与 scanRoot。
     return {
@@ -377,24 +452,60 @@ export async function collectExportClosure(input = {}) {
   // 已登记工作区（按源端出现顺序编号 ws-1, ws-2, ...）。
   const registered = (Array.isArray(input.workspaces) ? input.workspaces : [])
     .filter((workspace) => workspace && typeof workspace.path === 'string' && workspace.path.length > 0)
-    .map((workspace, index) => ({
-      path: workspace.path,
-      title: typeof workspace.title === 'string' && workspace.title.length > 0
-        ? workspace.title
-        : (basename(workspace.path) || workspace.path),
-      key: `ws-${index + 1}`,
-      index,
-      normPath: exportPathKey(workspace.path, platform),
-    }))
-  const matchRegistered = (cwd) => {
-    if (typeof cwd !== 'string' || cwd.length === 0) return null
+    .map((workspace, index) => {
+      const mainNorm = exportPathKey(workspace.path, platform)
+      const seenExtras = new Set([mainNorm])
+      const extraPaths = []
+      for (const rawExtra of Array.isArray(workspace.extraPaths) ? workspace.extraPaths : []) {
+        if (typeof rawExtra !== 'string' || rawExtra.length === 0) continue
+        const norm = exportPathKey(rawExtra, platform)
+        if (seenExtras.has(norm)) continue
+        seenExtras.add(norm)
+        extraPaths.push(rawExtra)
+      }
+      return {
+        path: workspace.path,
+        extraPaths,
+        extraNormPaths: extraPaths.map((p) => exportPathKey(p, platform)),
+        sessionIds: new Set(Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []),
+        title: typeof workspace.title === 'string' && workspace.title.length > 0
+          ? workspace.title
+          : (basename(workspace.path) || workspace.path),
+        key: `ws-${index + 1}`,
+        index,
+        normPath: mainNorm,
+      }
+    })
+  const matchRegisteredBySessionId = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null
+    for (const workspace of registered) {
+      if (workspace.sessionIds.has(sessionId)) return workspace
+    }
+    return null
+  }
+  const matchRegistered = (cwd, sessionId) => {
+    if (typeof cwd !== 'string' || cwd.length === 0) {
+      return matchRegisteredBySessionId(sessionId)
+    }
     const key = exportPathKey(cwd, platform)
     let best = null
+    let bestOwned = false
+    let bestLen = -1
     for (const workspace of registered) {
-      const base = workspace.normPath
-      const matches = key === base || key.startsWith(base === '/' ? '/' : `${base}/`)
-      if (!matches) continue
-      if (!best || base.length > best.normPath.length) best = workspace
+      const owned = typeof sessionId === 'string' && workspace.sessionIds.has(sessionId)
+      for (const base of [workspace.normPath, ...workspace.extraNormPaths]) {
+        const matches = key === base || key.startsWith(base === '/' ? '/' : `${base}/`)
+        if (!matches) continue
+        if (
+          !best ||
+          (owned && !bestOwned) ||
+          (owned === bestOwned && base.length > bestLen)
+        ) {
+          best = workspace
+          bestOwned = owned
+          bestLen = base.length
+        }
+      }
     }
     return best
   }
@@ -407,16 +518,26 @@ export async function collectExportClosure(input = {}) {
   const scannedRegisteredKeys = new Set()
   let scannedCount = 0
 
-  // 归组元数据与 includeFiles 解耦（E-23）：命中已登记工作区的会话始终设置 workspaceKey，
-  // manifest.workspaces 输出源端真实标题；includeFiles=false 时 fileCount/sizeBytes 为 0。
+  // 归组元数据与 includeFiles 解耦（E-23）：cwd 命中主目录/附加目录时优先按 cwd
+  // 归组（同命中时以 sessionIds 归属与最长前缀择优）；无 cwd 时才回退 sessionIds。
   for (const session of sessions) {
-    const matched = matchRegistered(session.cwd)
+    const matched = matchRegistered(session.cwd, session.id)
     if (matched) sessionWorkspaceKey.set(session.id, matched.key)
   }
   if (!includeFiles) {
     for (const workspace of registered) {
       const used = sessions.some((session) => sessionWorkspaceKey.get(session.id) === workspace.key)
       if (!used) continue
+      const extraDirectories = includeExtraDirs
+        ? workspace.extraPaths.map((extraPath, extraIndex) => ({
+            index: extraIndex,
+            title: basename(extraPath) || `extra-${extraIndex}`,
+            sourcePath: extraPath,
+            fileCount: 0,
+            sizeBytes: 0,
+            root: `workspaces/${workspace.key}/extra/${extraIndex}/files`,
+          }))
+        : []
       workspaces.push({
         key: workspace.key,
         title: workspace.title,
@@ -425,6 +546,7 @@ export async function collectExportClosure(input = {}) {
         fileCount: 0,
         sizeBytes: 0,
         root: `workspaces/${workspace.key}/files`,
+        ...(extraDirectories.length > 0 ? { extraDirectories } : {}),
       })
     }
   } else {
@@ -442,6 +564,47 @@ export async function collectExportClosure(input = {}) {
           sessionWorkspaceKey.set(session.id, workspace.key)
         }
       }
+      const extraDirectories = []
+      if (includeExtraDirs && workspace.extraPaths.length > 0) {
+        let extraIndex = 0
+        for (const extraPath of workspace.extraPaths) {
+          let extraInfo
+          try {
+            extraInfo = await stat(extraPath)
+          } catch {
+            warnings.push(`附加目录不存在已跳过：${extraPath}`)
+            continue
+          }
+          if (!extraInfo.isDirectory()) continue
+          const extraScan = await scanAndPreflight(extraPath)
+          if (!extraScan) continue
+          scannedCount += 1
+          const extraFiles = extraScan.entries
+            .filter((entry) => entry.isDir !== true)
+            .map((entry) => ({ relPath: entry.relPath, size: entry.size }))
+          for (const directory of extraScan.entries.filter((entry) => entry.isDir === true)) {
+            extraEntries.push({
+              name: `workspaces/${workspace.key}/extra/${extraIndex}/files/${directory.relPath}/`,
+              isDir: true,
+              mode: directory.mode,
+            })
+          }
+          extraDirectories.push({
+            index: extraIndex,
+            title: basename(extraPath) || `extra-${extraIndex}`,
+            sourcePath: extraPath,
+            fileCount: extraFiles.length,
+            sizeBytes:
+              typeof extraScan.totalBytes === 'number'
+                ? extraScan.totalBytes
+                : extraFiles.reduce((sum, entry) => sum + (entry.size ?? 0), 0),
+            root: `workspaces/${workspace.key}/extra/${extraIndex}/files`,
+            files: extraFiles,
+            scanRoot: extraPath,
+          })
+          extraIndex += 1
+        }
+      }
       workspaces.push({
         key: workspace.key,
         title: workspace.title,
@@ -455,6 +618,7 @@ export async function collectExportClosure(input = {}) {
                 .filter((entry) => entry.isDir !== true)
                 .reduce((sum, entry) => sum + (entry.size ?? 0), 0),
         root: `workspaces/${workspace.key}/files`,
+        ...(extraDirectories.length > 0 ? { extraDirectories } : {}),
         files: scan.entries
           .filter((entry) => entry.isDir !== true)
           .map((entry) => ({ relPath: entry.relPath, size: entry.size })),
@@ -474,7 +638,7 @@ export async function collectExportClosure(input = {}) {
     for (const session of sessions) {
       const cwd = session.cwd
       if (typeof cwd !== 'string' || cwd.length === 0) continue
-      if (matchRegistered(cwd)) continue
+      if (sessionWorkspaceKey.has(session.id) || matchRegistered(cwd)) continue
       const key = exportPathKey(cwd, platform)
       if (seenFallback.has(key)) continue
       seenFallback.add(key)
@@ -582,12 +746,29 @@ export async function collectExportClosure(input = {}) {
         file.relPath,
       )
     }
+    for (const extra of workspace.extraDirectories ?? []) {
+      for (const file of extra.files ?? []) {
+        sourcePaths[`workspaces/${workspace.key}/extra/${extra.index}/files/${file.relPath}`] = join(
+          extra.scanRoot,
+          file.relPath,
+        )
+      }
+    }
   }
   for (const [packPath, source] of Object.entries(attachmentSourcePaths)) {
     sourcePaths[packPath] = source
   }
 
-  const manifestWorkspaces = workspaces.map(({ files, scanRoot, ...rest }) => rest)
+  const manifestWorkspaces = workspaces.map(({ files, scanRoot, extraDirectories, ...rest }) => ({
+    ...rest,
+    ...(Array.isArray(extraDirectories) && extraDirectories.length > 0
+      ? {
+          extraDirectories: extraDirectories.map(
+            ({ files: _f, scanRoot: _sr, ...extraRest }) => extraRest,
+          ),
+        }
+      : {}),
+  }))
   const includeFilesEffective = includeFiles && workspaces.length > 0
   const manifestSessions = sessions.map((session) => {
     const flags = organizationById.get(session.id) ?? { pinned: false, archived: false }
@@ -642,7 +823,18 @@ export async function collectExportClosure(input = {}) {
       sizeBytes: session.sizeBytes,
     })),
     workspaces: includeFiles
-      ? workspaces.map((workspace) => ({ key: workspace.key, files: workspace.files ?? [] }))
+      ? workspaces.map((workspace) => ({
+          key: workspace.key,
+          files: workspace.files ?? [],
+          ...(Array.isArray(workspace.extraDirectories) && workspace.extraDirectories.length > 0
+            ? {
+                extraDirectories: workspace.extraDirectories.map((extra) => ({
+                  index: extra.index,
+                  files: extra.files ?? [],
+                })),
+              }
+            : {}),
+        }))
       : [],
     attachments: attachments.map((item) => ({ packPath: item.path, sizeBytes: item.sizeBytes ?? 0 })),
     includeFiles,

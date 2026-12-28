@@ -8,6 +8,7 @@
  * 改写时直接返回原 Buffer 引用（零重压、零拷贝）。
  */
 
+import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import zlib from 'node:zlib'
 
@@ -377,6 +378,20 @@ export function rebindSessionBuffer(buffer, options = {}) {
     options.normalizeAutoPermissions === undefined
       ? localizeEnv || repair !== undefined
       : options.normalizeAutoPermissions === true
+  const rewriteEnvironment =
+    options.rewriteEnvironment === undefined
+      ? localizeEnv && repair === undefined
+      : options.rewriteEnvironment === true
+  const extraPathMappings = Array.isArray(options.extraPathMappings)
+    ? options.extraPathMappings.filter(
+        (m) =>
+          m &&
+          typeof m.fromCwd === 'string' &&
+          m.fromCwd.length > 0 &&
+          typeof m.toCwd === 'string' &&
+          m.toCwd.length > 0,
+      )
+    : []
 
   const usesCwdMapping = rewriteWorkingDirs || rewriteFileRefs
   if (usesCwdMapping) {
@@ -391,7 +406,12 @@ export function rebindSessionBuffer(buffer, options = {}) {
   validateHeaderPatch(headerPatch)
 
   const anyEventRule =
-    rewriteWorkingDirs || rewriteFileRefs || stripRemoteHost || normalizeAutoPermissions || repair !== undefined
+    rewriteWorkingDirs ||
+    rewriteFileRefs ||
+    stripRemoteHost ||
+    normalizeAutoPermissions ||
+    rewriteEnvironment ||
+    repair !== undefined
 
   // 单次帧扫描：整次调用仅对输入 buffer 执行这一次 scanFrames。
   const frames = scanFramesFn(buffer)
@@ -414,6 +434,8 @@ export function rebindSessionBuffer(buffer, options = {}) {
     fileRefsRewritten: 0,
     agentStateNormalized: 0,
     totalRewritten: 0,
+    hasEnvironmentEvent: false,
+    appliedEnvironmentId: null,
   }
 
   // 纯 header 快速路径：不触碰事件帧字节。
@@ -471,8 +493,26 @@ export function rebindSessionBuffer(buffer, options = {}) {
   const fromCwd = options.fromCwd
   const toCwd = options.toCwd
   const targetNormalized = usesCwdMapping ? normalizeCwd(toCwd, targetPlatform) : ''
-  const mapCwd = (value) =>
-    mapSessionCwd(value, { fromCwd, toCwd, sourcePlatform, targetPlatform })
+  const mapCwd = (value) => {
+    for (const mapping of extraPathMappings) {
+      if (relativeUnderRoot(value, mapping.fromCwd, sourcePlatform) !== undefined) {
+        return mapSessionCwd(value, {
+          fromCwd: mapping.fromCwd,
+          toCwd: mapping.toCwd,
+          sourcePlatform,
+          targetPlatform,
+        })
+      }
+    }
+    return mapSessionCwd(value, { fromCwd, toCwd, sourcePlatform, targetPlatform })
+  }
+
+  let sessionEnvironmentId =
+    typeof options.targetEnvironmentId === 'string' && options.targetEnvironmentId.length > 0
+      ? options.targetEnvironmentId
+      : undefined
+  let hasEnvironmentEvent = false
+  let appliedEnvironmentId = null
 
   let cwdEventsRewritten = 0
   let fileRefsRewritten = 0
@@ -488,6 +528,9 @@ export function rebindSessionBuffer(buffer, options = {}) {
       if (line.includes('working-directory/change') || line.includes('workspace-root/change')) {
         candidate = true
       }
+    }
+    if (!candidate && line.includes('environment/change')) {
+      candidate = true
     }
     if (!candidate && rewriteFileRefs) {
       if (line.includes('deliverables/presented') || line.includes('tool/')) candidate = true
@@ -581,6 +624,27 @@ export function rebindSessionBuffer(buffer, options = {}) {
             file.path = relative
             changed = true
             fileTouched = true
+          } else if (
+            relative === undefined &&
+            extraPathMappings.length > 0 &&
+            isAbsolutePath(path, sourcePlatform)
+          ) {
+            for (const mapping of extraPathMappings) {
+              if (relativeUnderRoot(path, mapping.fromCwd, sourcePlatform) !== undefined) {
+                const mapped = mapSessionCwd(path, {
+                  fromCwd: mapping.fromCwd,
+                  toCwd: mapping.toCwd,
+                  sourcePlatform,
+                  targetPlatform,
+                })
+                if (mapped !== path) {
+                  file.path = mapped
+                  changed = true
+                  fileTouched = true
+                }
+                break
+              }
+            }
           }
         }
       }
@@ -644,6 +708,21 @@ export function rebindSessionBuffer(buffer, options = {}) {
       }
     }
 
+    if (type === 'environment/change' && data && typeof data === 'object') {
+      hasEnvironmentEvent = true
+      if (rewriteEnvironment) {
+        if (!sessionEnvironmentId) sessionEnvironmentId = randomUUID()
+        appliedEnvironmentId = sessionEnvironmentId
+        if (data.id !== sessionEnvironmentId) {
+          data.id = sessionEnvironmentId
+          changed = true
+          agentTouched = true
+        }
+      } else if (typeof data.id === 'string' && data.id.length > 0) {
+        appliedEnvironmentId = data.id
+      }
+    }
+
     if (normalizeAutoPermissions && hasAutoPreset && data && typeof data === 'object') {
       if (type === 'permission/preset' && data.preset === 'auto') {
         data.preset = 'workspace-write'
@@ -676,6 +755,8 @@ export function rebindSessionBuffer(buffer, options = {}) {
     fileRefsRewritten,
     agentStateNormalized,
     totalRewritten,
+    hasEnvironmentEvent,
+    appliedEnvironmentId,
   }
 
   if (!headerChanged && totalRewritten === 0) {

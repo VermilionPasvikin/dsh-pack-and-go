@@ -52,6 +52,7 @@ export const WORKSPACE_FIELDS = Object.freeze([
   'excluded',
   'root',
   'mapping',
+  'extraDirectories',
 ])
 
 /** `mapping.json` 中一个条目的字段。 */
@@ -205,6 +206,33 @@ function validateWorkspace(workspace, index) {
     }
     if (workspace.mapping.includes('..') || workspace.mapping.startsWith('/')) {
       fail(`${at}.mapping`, '必须是包内相对路径')
+    }
+  }
+  if (workspace.extraDirectories !== undefined) {
+    if (!Array.isArray(workspace.extraDirectories)) {
+      fail(`${at}.extraDirectories`, '必须是数组')
+    }
+    const escapedKey = workspace.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rootPattern = new RegExp(`^workspaces/${escapedKey}/extra/(\\d+)/files$`)
+    for (const [extraIndex, extra] of workspace.extraDirectories.entries()) {
+      const eat = `${at}.extraDirectories[${extraIndex}]`
+      if (!isPlainObject(extra)) fail(eat, '必须是对象')
+      if (extra.index !== undefined && !isNonNegativeInt(extra.index)) {
+        fail(`${eat}.index`, '必须是非负整数')
+      }
+      if (!isNonEmptyString(extra.title)) fail(`${eat}.title`, '必须是非空字符串')
+      if (!isNonEmptyString(extra.sourcePath)) fail(`${eat}.sourcePath`, '必须是非空字符串')
+      if (!isNonNegativeInt(extra.fileCount)) fail(`${eat}.fileCount`, '必须是非负整数')
+      if (!isNonNegativeInt(extra.sizeBytes)) fail(`${eat}.sizeBytes`, '必须是非负整数')
+      if (!isNonEmptyString(extra.root)) fail(`${eat}.root`, '必须是非空字符串')
+      if (
+        extra.root.includes('..') ||
+        extra.root.startsWith('/') ||
+        extra.root.includes('\\') ||
+        !rootPattern.test(extra.root)
+      ) {
+        fail(`${eat}.root`, `必须是 workspaces/${workspace.key}/extra/<index>/files 形式的相对路径`)
+      }
     }
   }
 }

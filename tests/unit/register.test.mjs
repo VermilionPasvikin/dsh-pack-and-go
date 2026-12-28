@@ -246,3 +246,55 @@ test('I-17：mergeImportedWorkspacesIntoStorage 迁移覆盖与覆盖转为未�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('ADR-0027：registerWorkspaces 适配 DSH 0.4.0 无 .path 实体并写入附加目录到 environments', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pack-and-go-register-v3-'))
+  try {
+    const mainDir = join(dir, 'main')
+    const extraDir = join(dir, 'extra')
+    await mkdir(mainDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+    const envs = new Map()
+    const entities = []
+    const workspaceRegistry = {
+      environments: {
+        get: (id) => envs.get(id),
+        require: (id) => {
+          const v = envs.get(id)
+          if (!v) throw new Error(`missing env ${id}`)
+          return v
+        },
+        mainDirectory: (id) => envs.get(id)?.resources?.[0]?.path,
+        setResources: async (id, resources) => {
+          const next = { id, resources: [...resources], createdAt: 't', updatedAt: 't' }
+          envs.set(id, next)
+          return next
+        },
+      },
+      list: () => entities,
+      create: async (p, title) => {
+        const envId = `env-${entities.length + 1}`
+        envs.set(envId, { id: envId, resources: [{ kind: 'dir', path: p }], createdAt: 't', updatedAt: 't' })
+        // 严格模拟 DSH 0.4.0：实体无 .path 属性
+        const entity = { id: `ws-${entities.length + 1}`, title, defaultEnvironmentId: envId, sessionIds: [] }
+        entities.push(entity)
+        return entity
+      },
+    }
+
+    const result = await registerWorkspaces({
+      workspaceRegistry,
+      workspaces: [{ key: 'ws-1', title: 'Main', targetPath: mainDir, extraPaths: [extraDir] }],
+    })
+    assert.equal(result.warnings.length, 0)
+    assert.equal(result.registered.length, 1)
+    assert.equal(result.registered[0].defaultEnvironmentId, 'env-1')
+    assert.equal(result.registered[0].path, mainDir)
+    assert.equal(result.registered[0].extraPaths.length, 1)
+    assert.equal(envs.get('env-1').resources.length, 2)
+    assert.equal(envs.get('env-1').resources[0].kind, 'dir')
+    assert.equal(envs.get('env-1').resources[1].kind, 'dir')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

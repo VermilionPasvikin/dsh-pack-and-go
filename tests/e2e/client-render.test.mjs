@@ -1461,3 +1461,32 @@ test('I-39 导入预览并列展示侧栏标题与物理目录、未分组独立
   assert.ok(messageDivs[0].children[0].includes(ungroupedRow))
   assert.ok(driver.texts().includes('导入内容若未出现在左侧列表，请重启 DSH 后可见（工作区索引在启动时构建）。'))
 })
+
+test('ADR-0027：导出页高级选项默认勾选全量打包与导出工作区附加目录，且开关正确传递', async () => {
+  const fixture = fixtureFromWorkspaces([
+    {
+      id: 'w1',
+      path: 'C:\\Work\\Multi',
+      title: 'Multi',
+      sessions: [{ id: 's1', title: 'S1' }],
+    },
+  ])
+  const driver = await openMoverDialog(fixture)
+  assert.equal(driver.control('全量打包（不排除任何目录）').props.checked, true)
+  assert.equal(driver.control('导出工作区附加目录').props.checked, true)
+
+  await driver.toggle('Multi1 个对话')
+  await driver.type('保存位置：输入完整路径，或点「选择目录」', 'C:\\packs\\m1.dshpack')
+  await driver.click('开始打包')
+  const starts = () => driver.execCalls.filter((call) => call.action === 'task.start')
+  assert.equal(starts().length, 1)
+  assert.equal(starts()[0].args.options.full, true)
+  assert.equal(starts()[0].args.options.includeExtraDirs, true)
+
+  await driver.toggle('全量打包（不排除任何目录）')
+  await driver.toggle('导出工作区附加目录')
+  await driver.click('开始打包')
+  assert.equal(starts().length, 2)
+  assert.equal(starts()[1].args.options.full, false)
+  assert.equal(starts()[1].args.options.includeExtraDirs, false)
+})

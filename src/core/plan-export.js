@@ -79,6 +79,15 @@ export function planExport(input) {
         totalBytes += size
         files += 1
       }
+      for (const extra of workspace.extraDirectories ?? []) {
+        for (const file of extra.files ?? []) {
+          const path = `workspaces/${workspace.key}/extra/${extra.index}/files/${file.relPath}`
+          const size = file.size ?? 0
+          items.push({ kind: 'workspace-file', path, size })
+          totalBytes += size
+          files += 1
+        }
+      }
     }
   }
 

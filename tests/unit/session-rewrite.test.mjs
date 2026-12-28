@@ -867,3 +867,45 @@ test('L-2~L-4：read-only + never（无 auto 预设）不得改动 approval poli
   assert.equal(result.buffer, buffer)
   assert.equal(decodeEventLines(result.buffer)[1].data.policy, 'never')
 })
+
+test('L-5 / ADR-0027：environment/change 重绑目标 defaultEnvironmentId、未分组新 UUID 与 repair 保留', () => {
+  const buffer = makeEventsSession(
+    [
+      { type: 'environment/change', seq: 1, data: { id: 'env-source-123' } },
+      { type: 'workspace-root/change', seq: 2, data: { cwd: 'F:\\extra-lib' } },
+      { type: 'tool/call', seq: 3, data: { meta: { cwd: 'F:\\extra-lib\\src' } } },
+    ],
+    { cwd: 'F:\\proj' },
+  )
+
+  // 有工作区目标环境 ID + 附加目录映射
+  const rebound = rebindSessionBuffer(buffer, {
+    headerPatch: { cwd: '/target/proj' },
+    fromCwd: 'F:\\proj',
+    toCwd: '/target/proj',
+    sourcePlatform: 'win32',
+    targetPlatform: 'darwin',
+    rewriteWorkingDirs: true,
+    rewriteFileRefs: true,
+    localizeEnv: true,
+    targetEnvironmentId: 'env-target-999',
+    extraPathMappings: [{ fromCwd: 'F:\\extra-lib', toCwd: '/target/extra-lib' }],
+  })
+  assert.equal(rebound.hasEnvironmentEvent, true)
+  assert.equal(rebound.appliedEnvironmentId, 'env-target-999')
+  const reboundEvents = decodeEventLines(rebound.buffer)
+  assert.equal(reboundEvents[0].data.id, 'env-target-999')
+  assert.equal(reboundEvents[1].data.cwd, '/target/extra-lib')
+  assert.equal(reboundEvents[2].data.meta.cwd, '/target/extra-lib/src')
+
+  // 无归属会话：不传 targetEnvironmentId 时生成新 UUID
+  const ungrouped = rebindSessionBuffer(buffer, { localizeEnv: true })
+  assert.equal(ungrouped.hasEnvironmentEvent, true)
+  assert.ok(typeof ungrouped.appliedEnvironmentId === 'string' && ungrouped.appliedEnvironmentId.length > 0)
+  assert.notEqual(ungrouped.appliedEnvironmentId, 'env-source-123')
+  assert.equal(decodeEventLines(ungrouped.buffer)[0].data.id, ungrouped.appliedEnvironmentId)
+
+  // 原地 repair：保持 environment/change.data.id 不改写
+  const repaired = repairSessionFileReferences(buffer, { sessionCwd: 'F:\\proj' })
+  assert.equal(decodeEventLines(repaired.buffer)[0].data.id, 'env-source-123')
+})

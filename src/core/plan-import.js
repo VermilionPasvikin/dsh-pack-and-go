@@ -4,7 +4,7 @@
  * 默认策略来自 ADR-0006：会话冲突跳过、工作区同路径合并。
  */
 
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import { ERROR_CODES, MoverError } from './errors.js'
 import { safeDirName } from './path-map.js'
@@ -265,6 +265,9 @@ export function planImportTargets(input) {
   const targets = []
   const conflicts = []
   const byKey = {}
+  const byRoot = new Map()
+  const targetBySourcePath = new Map()
+  const normalizeSourceKey = (raw) => normalizePath(raw)
   // 未归组会话会落入 `<targetRoot>/_ungrouped`（不登记为工作区）；必须先把该路径
   // 计入 reserved，用户标题恰为 "_ungrouped" 的工作区才会顺延为 "_ungrouped (1)"（I-34）。
   const hasUngrouped = (manifest.sessions ?? []).some(
@@ -308,6 +311,15 @@ export function planImportTargets(input) {
       reason,
     })
     byKey[workspace.key] = path
+    if (typeof workspace.sourcePath === 'string' && workspace.sourcePath.length > 0) {
+      targetBySourcePath.set(normalizeSourceKey(workspace.sourcePath), path)
+    }
+    byRoot.set(`workspaces/${workspace.key}/files`, {
+      workspaceKey: workspace.key,
+      targetPath: path,
+      isExtra: false,
+      index: -1,
+    })
 
     if (action === 'rename') {
       conflicts.push({
@@ -329,9 +341,68 @@ export function planImportTargets(input) {
     }
   }
 
+  // DSH 0.4.0 多目录工作区：为可选 extraDirectories 规划冲突安全的目标路径。
+  // 同一源路径跨工作区共享时复用同一目标路径；与主目录或 _ungrouped 重名时顺延 (n)。
+  const targetByKey = new Map(targets.map((target) => [target.workspaceKey, target]))
+  for (const workspace of manifest.workspaces ?? []) {
+    const extras = Array.isArray(workspace.extraDirectories) ? workspace.extraDirectories : []
+    if (extras.length === 0) continue
+    const target = targetByKey.get(workspace.key)
+    if (!target) continue
+    const extraTargets = []
+    const extraPaths = []
+    for (const [pos, extra] of extras.entries()) {
+      const idx = Number.isSafeInteger(extra.index) ? extra.index : pos
+      const extraRoot =
+        typeof extra.root === 'string' && extra.root.length > 0
+          ? extra.root
+          : `workspaces/${workspace.key}/extra/${idx}/files`
+      const srcKey = normalizeSourceKey(extra.sourcePath)
+      let extraTargetPath = srcKey.length > 0 ? targetBySourcePath.get(srcKey) : undefined
+      if (!extraTargetPath) {
+        const rawTitle =
+          (typeof extra.title === 'string' && extra.title.trim().length > 0
+            ? extra.title.trim()
+            : basename(String(extra.sourcePath ?? '').replace(/\\/g, '/'))) || `extra-${idx}`
+        const basePath = join(input.targetRoot, safeDirName(rawTitle, platform))
+        const baseKey = normalizePath(basePath)
+        let candidate = basePath
+        if (registered.has(baseKey)) {
+          candidate = basePath
+        } else if (reserved.has(baseKey)) {
+          candidate = nextFreePath(basePath, { reserved, exists })
+        } else if (exists(basePath) && existsNonEmpty(basePath)) {
+          candidate = nextFreePath(basePath, { reserved, exists })
+        }
+        reserved.add(normalizePath(candidate))
+        extraTargetPath = candidate
+        if (srcKey.length > 0) targetBySourcePath.set(srcKey, extraTargetPath)
+      }
+      extraTargets.push({
+        index: idx,
+        title: extra.title,
+        sourcePath: extra.sourcePath,
+        root: extraRoot,
+        targetPath: extraTargetPath,
+        fileCount: extra.fileCount ?? 0,
+        sizeBytes: extra.sizeBytes ?? 0,
+      })
+      if (!extraPaths.includes(extraTargetPath)) extraPaths.push(extraTargetPath)
+      byRoot.set(extraRoot, {
+        workspaceKey: workspace.key,
+        targetPath: extraTargetPath,
+        isExtra: true,
+        index: idx,
+      })
+    }
+    target.extraTargets = extraTargets
+    target.extraPaths = extraPaths
+  }
+
   return {
     targets,
     byKey,
+    byRoot,
     conflicts,
     ...(ungroupedPath !== undefined ? { ungroupedPath } : {}),
   }

@@ -10,7 +10,7 @@ import { stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { loadCatalog } from './catalog.js'
+import { loadCatalog, readHostWorkspaceDirectories } from './catalog.js'
 import { createMoverCommand, exportAllSessions, importPack } from './commands.js'
 import { createExecHandler } from './exec-route.js'
 import { createTaskRegistry } from './task-registry.js'
@@ -64,7 +64,8 @@ export async function repairWorkspaceGrouping(input = {}) {
   const normalize = (value) => normalizeWorkspacePathKey(value, platform)
   const byPath = new Map()
   for (const workspace of workspaces) {
-    const key = normalize(workspace.path)
+    const dirs = readHostWorkspaceDirectories(workspace, registry)
+    const key = normalize(dirs.path)
     if (key.length > 0 && !byPath.has(key)) byPath.set(key, workspace)
   }
   let snapshots
@@ -105,15 +106,21 @@ export async function repairWorkspaceGrouping(input = {}) {
 
   let repaired = 0
   for (const snapshot of snapshots) {
+    const sessionId = snapshot.header.id
     const key = normalize(snapshot.header.cwd)
     const workspace = key.length > 0 ? byPath.get(key) : undefined
     if (!workspace || typeof workspace.attachSession !== 'function') continue
-    if (workspace.sessionIds.includes(snapshot.header.id)) continue
+    if (Array.isArray(workspace.sessionIds) && workspace.sessionIds.includes(sessionId)) continue
+    // DSH 0.4.0 中 attachSession 对已归属其他工作区的会话会抛 WorkspaceSessionOwnedError；
+    // 启动修复只补挂孤儿会话（owners === 0），不跨工作区抢占。
+    const owners = ownersBySession.get(sessionId) ?? []
+    if (owners.length > 0) continue
     try {
-      await workspace.attachSession(snapshot.header.id)
+      await workspace.attachSession(sessionId)
+      ownersBySession.set(sessionId, [workspace])
       repaired += 1
     } catch (attachError) {
-      console.error('[dsh-pack-and-go] grouping repair failed', snapshot.header.id, attachError)
+      console.error('[dsh-pack-and-go] grouping repair failed', sessionId, attachError)
     }
   }
   if (repaired > 0 && debug) {
@@ -421,10 +428,13 @@ async function runSessionListSelfTest(ctx, emit) {
     const registry = ctx.workspaceRegistry
     if (registry && typeof registry.list === 'function') {
       for (const workspace of registry.list()) {
+        const dirs = readHostWorkspaceDirectories(workspace, registry)
         emit(
           `DSH-PACK-AND-GO-WS ${JSON.stringify({
             id: workspace.id,
-            path: workspace.path,
+            path: dirs.path,
+            extraPaths: dirs.extraPaths,
+            defaultEnvironmentId: dirs.defaultEnvironmentId,
             title: workspace.title,
             sessionIds: workspace.sessionIds,
           })}`,

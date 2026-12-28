@@ -112,16 +112,70 @@ export function fallbackTitle(header) {
 }
 
 /**
+ * 从 Host `Workspace` 实体读取主目录与附加目录（兼容 DSH 0.2/0.3 的 `workspace.path`
+ * 与 DSH 0.4.0 的 `defaultEnvironmentId` → `workspaceRegistry.environments`）。
+ * @param {object | undefined | null} ws
+ * @param {object | undefined | null} workspaceRegistry
+ * @returns {{ path: string, extraPaths: string[], defaultEnvironmentId: string | null }}
+ */
+export function readHostWorkspaceDirectories(ws, workspaceRegistry) {
+  let mainPath = ''
+  const extraPaths = []
+  const defaultEnvironmentId =
+    typeof ws?.defaultEnvironmentId === 'string' && ws.defaultEnvironmentId.length > 0
+      ? ws.defaultEnvironmentId
+      : null
+  const environments = workspaceRegistry?.environments
+  if (defaultEnvironmentId && environments) {
+    let env
+    try {
+      if (typeof environments.get === 'function') env = environments.get(defaultEnvironmentId)
+      else if (typeof environments.require === 'function') {
+        env = environments.require(defaultEnvironmentId)
+      }
+    } catch {
+      env = undefined
+    }
+    const resources = Array.isArray(env?.resources) ? env.resources : []
+    const seen = new Set()
+    for (const resource of resources) {
+      if (resource?.kind !== 'dir' || typeof resource.path !== 'string' || resource.path.length === 0) {
+        continue
+      }
+      if (mainPath.length === 0) {
+        mainPath = resource.path
+        seen.add(resource.path)
+      } else if (!seen.has(resource.path)) {
+        seen.add(resource.path)
+        extraPaths.push(resource.path)
+      }
+    }
+    if (mainPath.length === 0 && typeof environments.mainDirectory === 'function') {
+      try {
+        const main = environments.mainDirectory(defaultEnvironmentId)
+        if (typeof main === 'string' && main.length > 0) mainPath = main
+      } catch {
+        // 忽略无效 environment 引用
+      }
+    }
+  }
+  if (mainPath.length === 0 && typeof ws?.path === 'string' && ws.path.length > 0) {
+    mainPath = ws.path
+  }
+  return { path: mainPath, extraPaths, defaultEnvironmentId }
+}
+
+/**
  * 组装目录（纯函数）。
  * @param {{
- *   workspaces: Array<{ id: string, path: string, title: string, sessionIds?: readonly string[] }>,
+ *   workspaces: Array<{ id: string, path: string, extraPaths?: string[], defaultEnvironmentId?: string|null, title: string, sessionIds?: readonly string[] }>,
  *   snapshots: Array<{ header: { id: string, cwd?: string, createdAt: number }, sizeBytes?: number, eventCount?: number, formatStatus?: string }>,
  *   titles?: Map<string, string>,
  *   platform?: string
  * }} input
  * @returns {{
  *   platform: string,
- *   workspaces: Array<{ key: string, title: string, path: string, sessions: Array<object> }>,
+ *   workspaces: Array<{ key: string, title: string, path: string, extraPaths: string[], defaultEnvironmentId: string|null, sessions: Array<object> }>,
  *   ungrouped: Array<object>,
  *   totals: { workspaces: number, sessions: number, bytes: number }
  * }}
@@ -169,6 +223,8 @@ export function assembleCatalog(input) {
       key: workspace.id,
       title: workspace.title,
       path: workspace.path,
+      extraPaths: Array.isArray(workspace.extraPaths) ? [...workspace.extraPaths] : [],
+      defaultEnvironmentId: workspace.defaultEnvironmentId ?? null,
       sessions,
     })
   }
@@ -206,7 +262,18 @@ export async function loadCatalog(services) {
     throw catalogError('缺少 sessionPersistence.list')
   }
 
-  const workspaces = workspaceRegistry.list()
+  const rawWorkspaces = workspaceRegistry.list()
+  const workspaces = (Array.isArray(rawWorkspaces) ? rawWorkspaces : []).map((ws) => {
+    const dirs = readHostWorkspaceDirectories(ws, workspaceRegistry)
+    return {
+      id: ws.id,
+      title: ws.title,
+      path: dirs.path,
+      extraPaths: dirs.extraPaths,
+      defaultEnvironmentId: dirs.defaultEnvironmentId,
+      sessionIds: ws.sessionIds,
+    }
+  })
   const snapshots = await sessionPersistence.list()
   const ids = snapshots.map((snapshot) => snapshot.header.id)
 
