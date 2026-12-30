@@ -1,13 +1,13 @@
 # 文档索引
 
-## 当前状态（2026-12-28）
+## 当前状态（2026-12-30）
 
-- 生命周期：**外围特性冻结 · 上下文等价随宿主受控演进**（`dsh-pack-and-go@0.4.0`、SPEC v2.2、包格式 v2；双轨生命周期见 SPEC §7 / ADR-0025 / ADR-0026 / ADR-0027）。
-- 已发布状态：npm `0.3.2` 已发布；`0.4.0` 发布材料就绪（待执行 [RELEASE.md](RELEASE.md) §2–§4 的 `npm publish` 与 `v0.4.0` tag；本轮未变更插件 `version`）；开发期 M0–M14、Phase 1–3 与 DSH `0.4.0-rc.1` 轨道 β 适配（DEVLOG 204–208）均已闭环。
+- 生命周期：**外围特性冻结 · 上下文等价随宿主受控演进**（`dsh-pack-and-go@0.5.0`、SPEC v2.2、包格式 v2；双轨生命周期见 SPEC §7 / ADR-0025 / ADR-0026 / ADR-0027）。
+- 已发布状态：npm `0.4.1` 已发布（历史 tag `v0.4.0`、`v0.4.1`）；`0.5.0` 发布材料就绪（云端 CI 已通过，待用户执行 [RELEASE.md](RELEASE.md) §2–§4 的 `npm publish` 与 `v0.5.0` tag）；开发期 M0–M14、Phase 1–3 与 DSH `0.4.0-rc.1` 轨道 β 适配（DEVLOG 204–208）均已闭环。
 - 宿主兼容基线：DSH `0.4.0-rc.1`（17 个监控契约包基线 `0.4.0-rc.1.json`；本地 macOS 真实宿主全链路探针 + Headless Chrome CDP + 三道完备性防线通过，[检出报告](compat/reports/detect-0.4.0-rc.1.md)/[修复记录](compat/reports/fix-0.4.0-rc.1.md)；历史 `0.3.0-rc.4` [检出报告](compat/reports/detect-0.3.0-rc.4.md) 与 `0.3.0-rc.1` [检出报告](compat/reports/detect-0.3.0-rc.1.md)/[修复记录](compat/reports/fix-0.3.0-rc.1.md) 保留）；`engines.dsh`: `>=0.2.0 <0.5.0`，`engines.node`: `^24.22.3 || >=26.13.1`。
-- 下一步：DSH `0.4.0-rc.1` 本地适配与验收全部闭环；待用户 `git push` 触发云端 `0.4.0-rc.1` 三平台测试与双平台 `host-boot` 复验（历史全绿记录为 `0.3.0-rc.1`，run `49310527234`），并按需完成桌面端 Electron 人工明暗主题视觉基线核查（`P-08`）。
+- 下一步：待用户登录 npm 后执行 `npm publish --access public` 并推送 `v0.5.0` tag（见 [RELEASE.md](RELEASE.md) §2–§4），发布后按 §3/§6 抽检安装与 dsh-market 目录同步；按需完成桌面端 Electron 人工明暗主题视觉基线核查（`P-08`）。
 - 未决项：origin 缺历史 tag `v0.2.2`（本地有，不影响当前发布）。
-- 最近变更：见 [DEVLOG.md](DEVLOG.md) 208（冻结 DSH `0.4.0-rc.1` 基线 `0.4.0-rc.1.json`、收编 `detect-0.4.0-rc.1.md` / `fix-0.4.0-rc.1.md` 并同步全库文档与 CI；前一提交 207 修复 macOS `/tmp` 符号链接重复 `ws-2` 缺陷与跨平台夹具 v4 事件序）。
+- 最近变更：见 [DEVLOG.md](DEVLOG.md) 209（准备 `0.5.0` npm 发版：版本号升至 `0.5.0` 并同步 `RELEASE.md` / `README.md` / `INDEX.md`）。
 
 ## 活文档地图（Active Docs）
 

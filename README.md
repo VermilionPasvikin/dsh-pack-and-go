@@ -58,7 +58,7 @@ dsh plugin --profile desktop add github:VermilionPasvikin/dsh-pack-and-go
 
 重启 DSH 后，侧边栏出现「**迁移对话或工作区**」入口。
 
-**npm（已发布 0.4.0）**
+**npm（已发布 0.5.0）**
 
 ```bash
 dsh plugin --profile desktop add dsh-pack-and-go
@@ -75,12 +75,14 @@ dsh plugin --profile desktop add dsh-pack-and-go
 
 ```bash
 dsh plugin --profile <profile> add /path/to/dsh-pack-and-go
-dsh plugin --profile <profile> add ./dsh-pack-and-go-0.4.0.tgz
+dsh plugin --profile <profile> add ./dsh-pack-and-go-0.5.0.tgz
 ```
 
 也可以在 DSH 插件管理页添加本地路径，或直接输入 npm / GitHub 坐标。安装后侧边栏出现「**迁移对话或工作区**」入口。
 
 > 兼容性：DSH `>=0.2.0 <0.5.0`（当前 `0.4.0-rc.1` 已被本地 macOS 真实宿主全链路探针、Headless Chrome CDP 与三道完备性防线验证，2026-12-28 检出报告见 [`docs/compat/reports/detect-0.4.0-rc.1.md`](docs/compat/reports/detect-0.4.0-rc.1.md)，修复记录见 [`docs/compat/reports/fix-0.4.0-rc.1.md`](docs/compat/reports/fix-0.4.0-rc.1.md)，冻结基线见 [`docs/compat/baseline/0.4.0-rc.1.json`](docs/compat/baseline/0.4.0-rc.1.json)；历史 `0.3.0-rc.4` / `0.3.0-rc.1` 报告保留）；Node.js `^24.22.3 || >=26.13.1`。
+>
+> 0.5.0 行为变更（ADR-0027 / SPEC v2.2）：适配 DSH `0.4.0-rc.1`（`engines.dsh >=0.2.0 <0.5.0`），支持工作区 v3 多本地目录（附加目录默认勾选导出、`extraDirectories` 可选字段）、`environment/change`（`#66`）导入重绑、过滤 `~deleting-` 残留目录、Web UI 高级选项默认勾选全量打包与附加目录，并修复 POSIX 符号链接（macOS `/tmp` → `/private/tmp`）工作区重复打包缺陷。
 >
 > 0.4.0 行为变更（ADR-0024）：适配 DSH 0.3.0-rc.1（`engines.dsh >=0.2.0 <0.4.0`），Node 要求提升至 `^24.22.3 || >=26.13.1`；双事件改写 `working-directory/change` / `workspace-root/change` 并剥离远端 `data.host`；`origin=side` 随父导出、`rewind` 不自动连带旧父；SQLite 托管会话置灰/拒绝导出与覆盖；并修复 tarball 哈希、会话标题 `session/title`、工作区路径大小写、进度条 TDZ 与宿主自检探针。
 >
@@ -236,7 +238,7 @@ Linux / macOS / Windows（含 Node 24.22.3 与 Node 26）CI 覆盖全量单测�
 
 ## 🗺️ 状态与限制
 
-- 版本 `0.4.0`（SPEC v2.2，待对齐增量见 SPEC §8）；发布渠道：npm（`0.4.0` 已发布，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
+- 版本 `0.5.0`（SPEC v2.2）；发布渠道：npm（`0.4.1` 已发布，`0.5.0` 发布材料就绪，`dsh plugin add dsh-pack-and-go`）/ GitHub（可用）→ dsh-market（已收录）；发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)；
 - Web UI 长任务支持阶段进度条与尽力而为的取消（任务注册表 + 500 ms 轮询，ADR-0021）；CLI 维持同步执行；
 - 三平台自动化 CI（Windows / macOS / Linux + Ubuntu 真实宿主 boot）已作为发布闸门就绪；
 - 已打开会话的回滚/迁移位置显示需要重启 DSH（DSH 未提供会话 reload API）。

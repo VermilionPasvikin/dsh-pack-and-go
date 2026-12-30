@@ -1,19 +1,24 @@
-# 发布手册（0.4.0）
+# 发布手册（0.5.0）
 
 > 目标：用户一条命令安装（GitHub / npm），并在 [dsh-market](https://github.com/dsh-market/dsh-market) 里一键安装。
 
-## 0.1 本次发布（0.4.0）要点
+## 0.1 本次发布（0.5.0）要点
 
-- 主题：**DSH 0.3.0-rc.1 适配与 SQLite 存储边界**（ADR-0024）。
-  - DSH 0.3.0：`working-directory/change` 与 `workspace-root/change` 双事件改写、剥离远端 `data.host`；`origin='side'/'rewind'` 谱系导出与重建保真。
-  - 引擎声明：`engines.dsh >=0.2.0 <0.4.0`、`engines.node ^24.22.3 || >=26.13.1`（与 DSH 0.3.0 最低 Node 要求同步）。
-  - SQLite 边界：实验性 SQLite 托管会话（`sessions/.segments/*.json`）在 UI/CLI/Host 显式标注并拒绝导出与覆盖；全新会话仍写 JSONL 由目标 DSH 懒迁移。
-  - 缺陷修复：compat tarball 解压切片哈希、会话标题 `session/title`、CLI/宿主工作区路径大小写折叠、客户端进度条 `STAGE_LABELS` TDZ、宿主自检探针互斥与工作区归组。
-  - CI：跨平台矩阵 Node 24.22.3 + Node 26.x、`.tgz` 交付态校验与 Ubuntu/Windows 双向迁移包宿主接力。
-  - 包格式仍为 v2（`schemaVersion: 2`，旧包与新包互通）；既有 CLI/API/错误码保持兼容。
-  - 差异清单：`docs/DEVLOG.md` 179–185；验收：`npm run check`、全量 332 项 / 322 通过 / 0 失败 / 10 跳过（含网络门控 compat 25/25 时 323 通过 / 9 跳过）、CDP 与真实宿主 boot 通过。
+- 主题：**DSH 0.4.0-rc.1 适配：工作区 v3 多目录、`environment/change` 本地化与默认全量打包**（ADR-0027 / SPEC v2.2）。
+  - DSH 0.4.0 适配：支持工作区 v3 存储域（`tables.workspaces` + `tables.environments`）与多本地目录，主目录始终完整迁移，附加目录默认勾选导出（`extraDirectories` 可选字段，`.dshpack` 维持 `schemaVersion: 2`）；`environment/change`（`#66`）归入 `LOCALIZE_ENV`（`L-5`）并在导入时重绑目标 `defaultEnvironmentId`；过滤 JSONL 删除残留 `~deleting-` 目录。
+  - 引擎声明：`engines.dsh >=0.2.0 <0.5.0`、`engines.node ^24.22.3 || >=26.13.1`（满足 DSH `0.4.0-rc.1` 启动期 `dsh-app-boot` 预检）。
+  - 体验与修复：Web UI 高级选项「全量打包」与「导出工作区附加目录」默认勾选 `true`（底层 `scan.js` 默认排除规则不变）；修复 POSIX 符号链接工作区（macOS `/tmp` → `/private/tmp`）导出重复 `ws-2` 的缺陷；增强 macOS 桌面端 CLI 探测与 v3 运行时审计防线。
+  - 规格与防线：SPEC 升版至 `v2.2`（14 域 / 9 Header / 66 事件 / 3 origin），`audit-context --target 0.4.0-rc.1` 差集归零；冻结 17 契约包基线 `docs/compat/baseline/0.4.0-rc.1.json`。
+  - 差异清单：`docs/DEVLOG.md` 204–208；验收：`npm run check`、离线全量 433 项 / 430 通过 / 0 失败 / 3 跳过、联网 compat 53/53、真机 macOS DSH `0.4.0-rc.1` `host-boot` 与 Headless Chrome CDP 通过、云端 CI 已通过（用户确认）。
 
 ### 历史发布摘要
+
+- 0.4.1 / 0.4.0（已发布 npm）：主题：**DSH 0.3.0-rc.1 适配与 SQLite 存储边界**（ADR-0024）。
+  - DSH 0.3.0：`working-directory/change` 与 `workspace-root/change` 双事件改写、剥离远端 `data.host`；`origin='side'/'rewind'` 谱系导出与重建保真。
+  - 引擎声明：`engines.dsh >=0.2.0 <0.4.0`、`engines.node ^24.22.3 || >=26.13.1`。
+  - SQLite 边界：实验性 SQLite 托管会话（`sessions/.segments/*.json`）在 UI/CLI/Host 显式标注并拒绝导出与覆盖；全新会话仍写 JSONL 由目标 DSH 懒迁移。
+  - 缺陷修复：compat tarball 解压切片哈希、会话标题 `session/title`、CLI/宿主工作区路径大小写折叠、客户端进度条 `STAGE_LABELS` TDZ、宿主自检探针互斥与工作区归组；`0.4.1` 另含命令通道附件默认与负向标志、`workspace.json` 迁移覆盖解绑及 `targetRoot` 透传修复（DEVLOG 203）。
+  - 差异清单：`docs/DEVLOG.md` 179–203。
 
 - 0.3.2（已发布 2026-11-27）：主题：**预览与界面清理**（代码审查 P2-7 / P2-9 / P2-10 / P2-11 / P2-12，ADR-0022 / ADR-0023）。
   预览目标路径与冲突与真实导入同源（`planImportTargets`）、来源机器名（`machineName`，可
@@ -29,10 +34,10 @@
 
 ## 0. 前置条件
 
-- Node.js `^24.22.3 || >=26.13.1`；DSH `>=0.2.0 <0.5.0`（当前验证：DSH `0.4.0-rc.1`，本地 macOS 真实宿主全链路探针 + Headless Chrome CDP + 三道完备性防线通过；检出报告 `docs/compat/reports/detect-0.4.0-rc.1.md`、修复记录 `docs/compat/reports/fix-0.4.0-rc.1.md`，17 契约包基线 `docs/compat/baseline/0.4.0-rc.1.json`；历史 `0.3.0-rc.4` 基线与报告保留；云端双平台 CI 历史全绿为 `0.3.0-rc.1` / run `49310527234`，`0.4.0-rc.1` 待 push 后复验）
+- Node.js `^24.22.3 || >=26.13.1`；DSH `>=0.2.0 <0.5.0`（当前验证：DSH `0.4.0-rc.1`，本地 macOS 真实宿主全链路探针 + Headless Chrome CDP + 三道完备性防线通过，云端 CI 已通过；检出报告 `docs/compat/reports/detect-0.4.0-rc.1.md`、修复记录 `docs/compat/reports/fix-0.4.0-rc.1.md`，17 契约包基线 `docs/compat/baseline/0.4.0-rc.1.json`；历史 `0.3.0-rc.4` 基线与报告保留）
 - npm 已登录且能发布 `dsh-pack-and-go`：`npm whoami`
 - GitHub 已登录（后续更新 dsh-market 条目用）：`gh auth status`
-- 版本号在 `package.json`：`0.4.0`；`engines.dsh` 已声明
+- 版本号在 `package.json`：`0.5.0`；`engines.dsh` 已声明
 
 ## 1. 本地校验
 
@@ -52,7 +57,7 @@ npm view dsh-pack-and-go version repository
 ```
 
 - `repository` 必须指回 GitHub 仓库，dsh-market 才会把 npm 包和收录条目关联起来（下载量统计依赖它）。
-- 失败回滚：72 小时内可 `npm unpublish dsh-pack-and-go@0.4.0 --force`；超过则用 `npm deprecate dsh-pack-and-go@0.4.0 "..."`。
+- 失败回滚：72 小时内可 `npm unpublish dsh-pack-and-go@0.5.0 --force`；超过则用 `npm deprecate dsh-pack-and-go@0.5.0 "..."`。
 - npm 可能先创建 `0.0.0-stage` 占位版本（staged publishing），正式版本通常在半分钟内上线；若 `npm view` 仍只看到占位，稍等重查，**不要重复 publish**（会报 `cannot publish over the previously published versions`）。
 
 ## 3. 一条命令安装验证
@@ -81,9 +86,9 @@ DSH_HOME=$TMP dsh --profile verify --no-open --port 0 --host 127.0.0.1
 ## 4. 打 tag 与推送
 
 ```bash
-git tag -a v0.4.0 -m "dsh-pack-and-go 0.4.0"
+git tag -a v0.5.0 -m "dsh-pack-and-go 0.5.0"
 git push origin main
-git push origin v0.4.0
+git push origin v0.5.0
 ```
 
 ## 5. dsh-market 收录（已完成 2026-11-14）
